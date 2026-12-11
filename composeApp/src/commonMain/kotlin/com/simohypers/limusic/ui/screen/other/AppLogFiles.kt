@@ -8,6 +8,7 @@ import com.simohypers.limusic.deviceSummary
 import com.simohypers.limusic.domain.manager.DataStoreManager
 import com.simohypers.limusic.utils.VersionManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
