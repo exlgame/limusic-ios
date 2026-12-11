@@ -11,7 +11,7 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 |---|---|
 | Import du code + dépôt git + remote `upstream` | fait |
 | Audit de l'architecture et des blocages | fait |
-| Cibles iOS sur `core/common`, `core/domain`, `ktorExt`, `lastfm`, `listenTogether`, `lyricsService`, `kotlinYtmusicScraper` | fait |
+| Cibles iOS sur `common`, `domain`, `ktorExt`, `lastfm`, `listenTogether`, `lyricsService`, `kotlinYtmusicScraper`, `autoEqService`, `discord` | fait |
 | Moteur Ktor Darwin + Brotli iOS | fait |
 | Romanisation ja/zh derrière des actuals no-op iOS | fait |
 | Solveur de signatures YouTube (QuickJS) compilé pour iOS | fait |
@@ -23,6 +23,11 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 **Rien n'a été compilé sur cette machine** : elle est sous Linux, sans JDK, sans SDK Android et
 sans Xcode. Le premier vrai test est le workflow `.github/workflows/ios-foundation.yml`, à lancer
 depuis GitHub Actions une fois le dépôt poussé (§6).
+
+> **Prochaine action recommandée : pousser le dépôt et lancer « iOS foundation ».**
+> Neuf modules ont maintenant une cible Apple, tous écrits sans compilateur. Le premier run
+> révélera les erreurs d'API (klib manquant, fonction Kotlin/Native indisponible) avant d'aller
+> plus loin. Continuer vers `core/data` sans ce retour reviendrait à empiler du code non vérifié.
 
 ---
 
@@ -101,6 +106,9 @@ déjà présent dans le catalogue). L'UI et la logique métier sont donc *pensé
   `liveHlsUrl()` renvoient `null` pour l'instant (BotGuard via `WKWebView` et HLS live via
   PipePipe/BravePipe restent à faire).
 
+### `autoEqService` et `discord`
+- Ajout des cibles iOS. Ktor et le JSON uniquement, aucun `actual` à écrire.
+
 ### CI
 - `.github/workflows/ios-foundation.yml` : compile les quatre modules pour `iosArm64` et
   `iosSimulatorArm64` sur un runner macOS 15. Déclenchement manuel (`workflow_dispatch`).
@@ -141,7 +149,7 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
 
 ### Phase 1 — Cœur partagé qui compile pour iOS
 - [x] `ktorExt` : Darwin + Brotli.
-- [x] `common`, `domain`, `lastfm`, `listenTogether`, `lyricsService`.
+- [x] `common`, `domain`, `lastfm`, `listenTogether`, `lyricsService`, `autoEqService`, `discord`.
 - [x] `kotlinYtmusicScraper` : cibles iOS, cipher QuickJS, locale.
 - [ ] `kotlinYtmusicScraper` : PO token BotGuard via `WKWebView`, HLS live.
 - [ ] `core/data` : Room KMP, DataStore KMP, Keychain, actuals (fichiers, device name, cookies).

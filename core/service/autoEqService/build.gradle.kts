@@ -13,6 +13,10 @@ kotlin {
         minSdk = 26
     }
 
+    // iOS targets: one Ktor client that downloads AutoEq curves, no platform code.
+    iosArm64()
+    iosSimulatorArm64()
+
     sourceSets {
         commonMain {
             dependencies {

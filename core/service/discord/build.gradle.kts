@@ -15,6 +15,10 @@ kotlin {
         withHostTest {}
     }
 
+    // iOS targets: Ktor websockets + JSON, no platform code.
+    iosArm64()
+    iosSimulatorArm64()
+
     sourceSets {
         commonMain {
             dependencies {
