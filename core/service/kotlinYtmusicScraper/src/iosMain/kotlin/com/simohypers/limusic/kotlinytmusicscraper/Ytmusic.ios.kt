@@ -1,6 +1,9 @@
 package com.simohypers.limusic.kotlinytmusicscraper
 
 import platform.Foundation.NSLocale
+import platform.Foundation.countryCode
+import platform.Foundation.currentLocale
+import platform.Foundation.languageCode
 
 /**
  * Locale as the device reports it, the iOS counterpart of `Locale.getDefault()` on Android.
