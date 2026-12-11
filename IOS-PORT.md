@@ -11,9 +11,10 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 |---|---|
 | Import du code + dépôt git + remote `upstream` | fait |
 | Audit de l'architecture et des blocages | fait |
-| Cibles iOS sur `core/common`, `core/domain`, `ktorExt`, `lastfm`, `listenTogether`, `lyricsService` | fait |
+| Cibles iOS sur `core/common`, `core/domain`, `ktorExt`, `lastfm`, `listenTogether`, `lyricsService`, `kotlinYtmusicScraper` | fait |
 | Moteur Ktor Darwin + Brotli iOS | fait |
 | Romanisation ja/zh derrière des actuals no-op iOS | fait |
+| Solveur de signatures YouTube (QuickJS) compilé pour iOS | fait |
 | Gate CI `ios-foundation` (compilation klib Apple) | fait |
 | Cible iOS de `composeApp` + coquille Xcode | à faire |
 | Lecteur AVPlayer, couche `core/data`, écrans | à faire |
@@ -86,6 +87,20 @@ déjà présent dans le catalogue). L'UI et la logique métier sont donc *pensé
 - `kotlin-reflect` déplacé de `commonMain` vers `androidMain` : il n'était importé nulle part et
   n'a pas de build Kotlin/Native.
 
+### `kotlinYtmusicScraper`
+- Ajout des cibles iOS. `quickjs-kt` 1.0.15 publie des klibs `iosArm64`/`iosSimulatorArm64`, donc
+  `FaradayCipherEngine` et le solveur `n`/signature fonctionnent sans réécriture.
+- `MessageDigest` remplacé par `okio` (`sha1()`, `sha256()`, `hex()`) ; `java.time.Instant` par
+  `kotlin.time.Clock` ; `String.format("%02x")` par `toString(16).padStart(...)`.
+- `MapExt.kt` supprimé : `asMap()` n'était utilisé nulle part et reposait sur `kotlin-reflect`,
+  absent de Kotlin/Native.
+- `@Volatile` de `RemotePlayerConfigStore` importé explicitement depuis `kotlin.concurrent`
+  (l'import implicite JVM n'existe pas sur Native).
+- `Ytmusic.ios.kt` : pays et langue via `NSLocale`.
+- `Extractor.ios.kt` : le moteur de cipher est branché sur `Darwin` ; `webPoTokens()` et
+  `liveHlsUrl()` renvoient `null` pour l'instant (BotGuard via `WKWebView` et HLS live via
+  PipePipe/BravePipe restent à faire).
+
 ### CI
 - `.github/workflows/ios-foundation.yml` : compile les quatre modules pour `iosArm64` et
   `iosSimulatorArm64` sur un runner macOS 15. Déclenchement manuel (`workflow_dispatch`).
@@ -98,7 +113,7 @@ déjà présent dans le catalogue). L'UI et la logique métier sont donc *pensé
 |---|---|---|
 | `core/domain` | `kotlin-parcelize` déclaré (inutilisé), KSP/Room | cibles iOS ajoutées ; à surveiller en CI |
 | `core/data` | Room + KSP, DataStore, OkHttp/Media3, 16 `expect` | Room KMP, DataStore KMP, actuals iOS, Keychain |
-| `kotlinYtmusicScraper` | QuickJS / Faraday sur `androidMain`, PO token WebView | JavaScriptCore + `WKWebView` |
+| `kotlinYtmusicScraper` | QuickJS / Faraday sur `androidMain`, PO token WebView | cibles iOS ajoutées ; cipher OK, PO token et HLS live encore stubbés |
 | `lyricsService` | kuromoji/pinyin4j sur `androidMain` | actuals iOS no-op ajoutés |
 | `media3`, `media3-ui` | bibliothèques Android pures | remplacer par AVPlayer / AVAudioEngine |
 | `cast-empty`, `crashlytics-empty` | `android.library` | stubs iOS ou suppression des dépendances |
@@ -127,8 +142,8 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
 ### Phase 1 — Cœur partagé qui compile pour iOS
 - [x] `ktorExt` : Darwin + Brotli.
 - [x] `common`, `domain`, `lastfm`, `listenTogether`, `lyricsService`.
-- [ ] `kotlinYtmusicScraper` : JavaScriptCore pour QuickJS/Faraday, PO token via `WKWebView`,
-      signature des streams.
+- [x] `kotlinYtmusicScraper` : cibles iOS, cipher QuickJS, locale.
+- [ ] `kotlinYtmusicScraper` : PO token BotGuard via `WKWebView`, HLS live.
 - [ ] `core/data` : Room KMP, DataStore KMP, Keychain, actuals (fichiers, device name, cookies).
 - [ ] Critère de sortie : `:kotlinYtmusicScraper:compileKotlinIosArm64` et
       `:data:compileKotlinIosArm64` passent en CI.

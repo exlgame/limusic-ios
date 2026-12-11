@@ -24,6 +24,13 @@ kotlin {
         withHostTest {}
     }
 
+    // iOS targets. The cipher engine (Faraday + QuickJS) is common code and quickjs-kt ships
+    // Apple klibs, so signature/n solving works unchanged. Only the extractor adapter is
+    // platform-bound: PipePipe and BravePipe are JVM libraries, so the iOS actual drops the live
+    // HLS fallback and mints no BotGuard token yet (see Extractor.ios.kt).
+    iosArm64()
+    iosSimulatorArm64()
+
     dependencies {
         implementation(platform(libs.koin.bom))
     }
@@ -47,7 +54,6 @@ kotlin {
                 implementation(libs.ktor.client.content.negotiation)
                 implementation(libs.ktor.serialization.kotlinx.json)
                 implementation(libs.kotlinx.serialization.json)
-                implementation(libs.kotlin.reflect)
                 implementation(libs.ktor.client.logging)
                 implementation(libs.ktor.serialization.kotlinx.json)
                 implementation(libs.ktor.serialization.kotlinx.xml)

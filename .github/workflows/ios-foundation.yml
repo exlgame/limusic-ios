@@ -54,7 +54,9 @@ jobs:
             :listenTogether:compileKotlinIosArm64 \
             :listenTogether:compileKotlinIosSimulatorArm64 \
             :lyricsService:compileKotlinIosArm64 \
-            :lyricsService:compileKotlinIosSimulatorArm64
+            :lyricsService:compileKotlinIosSimulatorArm64 \
+            :kotlinYtmusicScraper:compileKotlinIosArm64 \
+            :kotlinYtmusicScraper:compileKotlinIosSimulatorArm64
 
       # Keep the phase-0 verdict visible even when the log scrolls.
       - name: Summary
