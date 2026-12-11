@@ -64,6 +64,13 @@ jobs:
             :data:compileKotlinIosArm64 \
             :data:compileKotlinIosSimulatorArm64
 
+      - name: Compile composeApp for iOS
+        run: |
+          ./gradlew --no-daemon \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            :composeApp:compileKotlinIosArm64 \
+            :composeApp:compileKotlinIosSimulatorArm64
+
       # Keep the phase-0 verdict visible even when the log scrolls.
       - name: Summary
         if: always()

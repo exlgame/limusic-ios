@@ -39,7 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.toUpperCase
 import androidx.compose.ui.unit.dp
@@ -495,7 +494,7 @@ private fun Step(
 @Composable
 internal fun SettingLabel(text: String) {
     Text(
-        text.toUpperCase(Locale.current),
+        text.uppercase(),
         style = typo().labelMedium.copy(fontWeight = FontWeight.Normal),
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp),
     )

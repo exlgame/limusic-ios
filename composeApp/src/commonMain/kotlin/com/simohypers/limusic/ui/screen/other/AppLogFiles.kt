@@ -14,10 +14,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.number
-import java.io.File
-import java.io.RandomAccessFile
 import kotlin.time.Clock
 import kotlin.time.Instant
+import okio.EOFException
+import okio.FileSystem
+import okio.Path
+import okio.Path.Companion.toPath
+import okio.SYSTEM
+import okio.buffer
+import okio.use
 import org.koin.mp.KoinPlatform.getKoin
 
 // Reading back the files Logger.enableFileLogging writes: parsing, tailing and exporting.
@@ -69,9 +74,9 @@ internal class LogTail(
 
     /** True when [lines] changed. */
     fun poll(): Boolean {
-        val files = Logger.logFiles(name).map(::File)
+        val files = Logger.logFiles(name).map(String::toPath)
         val live = files.lastOrNull() ?: return false
-        val size = live.length()
+        val size = FileSystem.SYSTEM.metadataOrNull(live)?.size ?: 0L
         return when {
             // First read, or the live file rolled over and started again from empty.
             liveOffset < 0 || size < liveOffset -> {
@@ -91,10 +96,10 @@ internal class LogTail(
         }
     }
 
-    private fun reload(files: List<File>) {
+    private fun reload(files: List<Path>) {
         nextId = 0
         val text = StringBuilder()
-        files.dropLast(1).filter(File::exists).forEach { text.append(it.readText()) }
+        files.dropLast(1).filter { FileSystem.SYSTEM.exists(it) }.forEach { text.append(readText(it)) }
         val (liveText, end) = readCompleteLines(files.last(), 0)
         text.append(liveText)
         liveOffset = end
@@ -117,17 +122,22 @@ internal class LogTail(
 }
 
 /** Everything from [from] to the last complete line, and the offset just past it. */
+private fun readText(path: Path): String =
+    FileSystem.SYSTEM.source(path).buffer().use { it.readByteArray().decodeToString() }
+
 private fun readCompleteLines(
-    file: File,
+    file: Path,
     from: Long,
 ): Pair<String, Long> {
-    if (!file.exists()) return "" to 0L
-    RandomAccessFile(file, "r").use { raf ->
-        val length = raf.length()
-        if (length <= from) return "" to from
-        val bytes = ByteArray((length - from).toInt())
-        raf.seek(from)
-        raf.readFully(bytes)
+    val size = FileSystem.SYSTEM.metadataOrNull(file)?.size ?: return "" to 0L
+    if (size <= from) return "" to from
+    FileSystem.SYSTEM.source(file).buffer().use { source ->
+        try {
+            if (from > 0L) source.skip(from)
+        } catch (_: EOFException) {
+            return "" to from
+        }
+        val bytes = source.readByteArray()
         val end = bytes.lastIndexOf('\n'.code.toByte())
         if (end < 0) return "" to from
         return bytes.decodeToString(0, end + 1) to from + end + 1
@@ -236,9 +246,10 @@ internal fun redactSecrets(text: String): String = SECRETS.fold(text) { acc, (pa
 internal suspend fun clearLogFiles() =
     withContext(Dispatchers.IO) {
         for (name in listOf(Logger.APP_LOG, Logger.ERROR_LOG)) {
-            for (file in Logger.logFiles(name).map(::File).filter(File::exists)) {
+            for (file in Logger.logFiles(name).map(String::toPath).filter { FileSystem.SYSTEM.exists(it) }) {
                 runCatching {
-                    if (file.name == "$name.log") RandomAccessFile(file, "rw").use { it.setLength(0) } else file.delete()
+                    // The writer keeps the live file open: truncate it in place instead of replacing it.
+                    if (file.name == "$name.log") FileSystem.SYSTEM.sink(file).use { } else FileSystem.SYSTEM.delete(file)
                 }
             }
         }
@@ -291,7 +302,8 @@ private suspend fun logHeader(): String =
     }
 
 /** app.log, oldest first. error.log stays out: every line in it is in app.log too. */
-private fun appLogText(): String = Logger.logFiles(Logger.APP_LOG).map(::File).filter(File::exists).joinToString("") { it.readText() }
+private fun appLogText(): String =
+    Logger.logFiles(Logger.APP_LOG).map(String::toPath).filter { FileSystem.SYSTEM.exists(it) }.joinToString("") { readText(it) }
 
 /**
  * GitHub refuses an issue body over 65,536 characters, and the bug form's other fields need room
@@ -344,8 +356,24 @@ private const val NEW_ISSUE = "https://github.com/SimoHypers/limusic-android/iss
  * in. GitHub prefills a form field from the query parameter named after its id.
  */
 internal fun bugFormUrl(): String {
-    fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
+    fun enc(s: String) = percentEncode(s)
     return "$NEW_ISSUE?template=bug_report.yml&version=${enc(VersionManager.getVersionName())}&phone=${enc(deviceSummary())}"
 }
 
 internal const val FEATURE_FORM_URL = "https://github.com/SimoHypers/limusic-android/discussions/new?category=ideas"
+
+/** RFC 3986 percent-encoding; `URLEncoder` does not exist outside the JVM, and `+` is wrong in a query value. */
+private fun percentEncode(text: String): String {
+    val hex = "0123456789ABCDEF"
+    return buildString {
+        for (byte in text.encodeToByteArray()) {
+            val value = byte.toInt() and 0xFF
+            val char = value.toChar()
+            if (char.isLetterOrDigit() && value < 0x80 || char in "-._~") {
+                append(char)
+            } else {
+                append('%').append(hex[value shr 4]).append(hex[value and 0x0F])
+            }
+        }
+    }
+}

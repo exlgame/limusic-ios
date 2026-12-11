@@ -143,15 +143,17 @@ import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
-import java.time.format.TextStyle
-import java.util.Locale
+import com.simohypers.limusic.expect.fullDateName
+import com.simohypers.limusic.expect.groupedNumber
+import com.simohypers.limusic.expect.localizedHour
+import com.simohypers.limusic.expect.longDateName
+import com.simohypers.limusic.expect.mediumDateName
+import com.simohypers.limusic.expect.monthYearName
+import com.simohypers.limusic.expect.weekdayName
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
+import kotlinx.datetime.toLocalDateTime
 import kotlin.math.atan2
 import kotlin.math.round
 
@@ -322,29 +324,33 @@ private fun listened(secs: Long): String {
     }
 }
 
-private fun num(n: Number) = "%,d".format(n.toLong())
+private fun num(n: Number) = groupedNumber(n.toLong())
 
-private fun localDate(epochSecs: Long) = Instant.ofEpochSecond(epochSecs).atZone(ZoneId.systemDefault()).toLocalDate()
-
-private fun kotlinx.datetime.LocalDate.toJava() = LocalDate.of(year, month.ordinal + 1, day)
+private fun localDate(epochSecs: Long) =
+    kotlin.time.Instant.fromEpochSeconds(epochSecs).toLocalDateTime(TimeZone.currentSystemDefault()).date
 
 private fun date(
     d: LocalDate,
     monthly: Boolean,
 ): String =
     if (monthly) {
-        DateTimeFormatter.ofPattern("LLLL yyyy", Locale.getDefault()).format(d)
+        monthYearName(d.month.number, d.year)
     } else {
-        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).format(d)
+        mediumDateName(d.year, d.month.number, d.day)
     }
 
-private fun hour(h: Int) = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(LocalTime.of(h % 24, 0))
+private fun longDate(epochSecs: Long): String {
+    val d = localDate(epochSecs)
+    return longDateName(d.year, d.month.number, d.day)
+}
+
+private fun hour(h: Int) = localizedHour(h)
 
 /** [day] counted from 0 = Sunday. */
 private fun weekday(
     day: Int,
-    style: TextStyle,
-) = DayOfWeek.of(if (day == 0) 7 else day).getDisplayName(style, Locale.getDefault()).replaceFirstChar { it.titlecase() }
+    full: Boolean,
+) = weekdayName(day, full)
 
 @Composable
 private fun Hero(
@@ -365,7 +371,7 @@ private fun Hero(
                 StatsRange.ALL ->
                     stringResource(
                         Res.string.stats_listened_all,
-                        DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).format(localDate(s.firstAt ?: 0)),
+                        longDate(s.firstAt ?: 0),
                     )
             },
             style = typo().bodyMedium,
@@ -475,9 +481,9 @@ private fun Activity(s: ListeningStats) {
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 val b = picked?.let(s.bars::getOrNull)
                 if (b != null) {
-                    val d = b.date.toJava()
+                    val d = b.date
                     Fact(
-                        if (s.monthly) date(d, true) else DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).format(d),
+                        if (s.monthly) date(d, true) else fullDateName(d.year, d.month.number, d.day),
                         listened(b.secs),
                         null,
                         Modifier.weight(1f),
@@ -492,7 +498,7 @@ private fun Activity(s: ListeningStats) {
                     if (peak != null) {
                         Fact(
                             stringResource(if (s.monthly) Res.string.stats_busiest_month else Res.string.stats_busiest_day),
-                            date(peak.date.toJava(), s.monthly),
+                            date(peak.date, s.monthly),
                             listened(peak.secs),
                             Modifier.weight(1f),
                         )
@@ -504,7 +510,7 @@ private fun Activity(s: ListeningStats) {
         val empty = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         val lit = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
         // The bars as words for a screen reader, empty periods included.
-        val spoken = s.bars.map { "${date(it.date.toJava(), s.monthly)}: ${listened(it.secs)}" }.joinToString(", ")
+        val spoken = s.bars.map { "${date(it.date, s.monthly)}: ${listened(it.secs)}" }.joinToString(", ")
         val touch =
             if (s.plays > 0 && s.bars.isNotEmpty()) {
                 Modifier
@@ -545,12 +551,12 @@ private fun Activity(s: ListeningStats) {
         if (s.bars.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Text(
-                    date(s.bars.first().date.toJava(), s.monthly),
+                    date(s.bars.first().date, s.monthly),
                     style = typo().labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                Text(date(s.bars.last().date.toJava(), s.monthly), style = typo().labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(date(s.bars.last().date, s.monthly), style = typo().labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if (s.plays == 0L) {
@@ -723,10 +729,10 @@ private fun Hours(hours: List<Long>) {
     Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp)) {
         val p = picked
         if (p != null) {
-            Fact("${weekday(p / 24, TextStyle.FULL)}, ${hour(p % 24)}", listened(hours[p]), null, Modifier.weight(1f))
+            Fact("${weekday(p / 24, true)}, ${hour(p % 24)}", listened(hours[p]), null, Modifier.weight(1f))
         } else {
             busiest(hours)?.let { (day, h) ->
-                Fact(stringResource(Res.string.stats_busiest_weekday), weekday(day, TextStyle.FULL), null, Modifier.weight(1f))
+                Fact(stringResource(Res.string.stats_busiest_weekday), weekday(day, true), null, Modifier.weight(1f))
                 Fact(stringResource(Res.string.stats_busiest_hour), hour(h), null, Modifier.weight(1f))
             }
         }

@@ -109,6 +109,7 @@ import com.simohypers.limusic.ui.theme.overlay
 import com.simohypers.limusic.ui.theme.typo
 import com.simohypers.limusic.viewModel.UIEvent
 import org.jetbrains.compose.resources.stringResource
+import com.simohypers.limusic.expect.groupedNumber
 import limusic.composeapp.generated.resources.Res
 import limusic.composeapp.generated.resources.artists
 import limusic.composeapp.generated.resources.description
@@ -811,7 +812,7 @@ internal fun ExpressiveBelowTheFold(
                         text =
                             stringResource(
                                 Res.string.view_count,
-                                "%,d".format(state.screenData.songInfoData?.viewCount),
+                                groupedNumber(state.screenData.songInfoData?.viewCount ?: 0L),
                             ),
                         style = typo().labelMedium,
                         color = Color.White,

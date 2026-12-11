@@ -13,8 +13,7 @@ import com.simohypers.limusic.domain.utils.PlaylistSort.PLAYS
 import com.simohypers.limusic.domain.utils.PlaylistSort.TITLE
 import com.simohypers.limusic.domain.utils.PlaylistSort.TOP
 import com.simohypers.limusic.domain.utils.toTrack
-import java.text.Collator
-import java.util.IdentityHashMap
+import com.simohypers.limusic.expect.compareLocalized
 
 // Desktop's playlist sorting (ui/src/lib/sort.ts). Wherever YouTube offers a sort menu it orders the
 // playlist itself, and remembers it, so the page asks it for an ordered list (PlaylistViewModel).
@@ -72,7 +71,6 @@ fun storedExactly(
 fun fetchSort(sort: PlaylistSort) = if (sort == PLAYS) DEFAULT else sort
 
 // Desktop's Intl.Collator(numeric, base): case and accents ignored, digit runs compared as numbers.
-private val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
 private val runs = Regex("\\d+|\\D+")
 
 private fun compareText(
@@ -89,7 +87,7 @@ private fun compareText(
                 val (m, n) = p.trimStart('0') to q.trimStart('0')
                 if (m.length != n.length) m.length.compareTo(n.length) else m.compareTo(n)
             } else {
-                collator.compare(p, q)
+                compareLocalized(p, q)
             }
         if (c != 0) return c
     }
@@ -97,6 +95,64 @@ private fun compareText(
 }
 
 private val Track.artistText get() = artists?.joinToString(", ") { it.name }.orEmpty()
+
+/**
+ * The key order for [sort], or null when it only reverses or keeps the incoming order. Shared by
+ * YouTube tracks and phone playlist rows so both sort exactly the same way.
+ */
+private fun sortComparator(
+    sort: PlaylistSort,
+    desc: Boolean,
+    plays: Map<String, Long>,
+): Comparator<Track>? {
+    val dir = if (desc) -1 else 1
+    return when (sort) {
+        // Top voted is YouTube's ranking; off the server it behaves like Default.
+        DEFAULT, TOP, NEWEST, OLDEST -> null
+        PLAYS -> Comparator { a, b -> dir * (plays[b.videoId] ?: 0L).compareTo(plays[a.videoId] ?: 0L) }
+        // Album is a grouping: inside one album the playlist's own order stands, and descending
+        // reverses the albums, not the tracks within one.
+        ALBUM ->
+            Comparator { a, b ->
+                val aEmpty = a.album?.name.isNullOrEmpty()
+                val bEmpty = b.album?.name.isNullOrEmpty()
+                if (aEmpty != bEmpty) aEmpty.compareTo(bEmpty)
+                else dir * compareText(a.album?.name.orEmpty(), b.album?.name.orEmpty())
+            }
+        // Title orders an artist's block; on a title sort the tiebreak is a no-op.
+        TITLE, ARTIST -> {
+            val key: (Track) -> String = if (sort == TITLE) Track::title else { t -> t.artistText }
+            Comparator { a, b ->
+                dir * compareText(key(a), key(b)).let { if (it != 0) it else compareText(a.title, b.title) }
+            }
+        }
+    }
+}
+
+/**
+ * Sort [items] by the track they carry, keeping each wrapper attached to its own track.
+ *
+ * A phone playlist can hold the same song twice, so the rows cannot be matched back by value;
+ * sorting the wrappers themselves is the only way to keep both copies distinct.
+ */
+private fun <T> sortRows(
+    items: List<T>,
+    trackOf: (T) -> Track,
+    sort: PlaylistSort,
+    baseNewestFirst: Boolean,
+    desc: Boolean,
+    plays: Map<String, Long>,
+): List<T> {
+    if (items.size < 2) return items
+    return when (sort) {
+        DEFAULT, TOP -> if (desc) items.reversed() else items
+        NEWEST, OLDEST -> if (((sort == NEWEST) != desc) == baseNewestFirst) items else items.reversed()
+        else -> {
+            val comparator = sortComparator(sort, desc, plays) ?: return items
+            items.sortedWith { a, b -> comparator.compare(trackOf(a), trackOf(b)) }
+        }
+    }
+}
 
 /**
  * Sort a playlist's tracks; returns [items] itself when there is nothing to do.
@@ -113,31 +169,7 @@ fun sortTracks(
     baseNewestFirst: Boolean,
     desc: Boolean = false,
     plays: Map<String, Long> = emptyMap(),
-): List<Track> {
-    if (items.size < 2) return items
-    val dir = if (desc) -1 else 1
-    // List.sortedWith is stable, so ties (most of a big playlist, unplayed) keep playlist order.
-    return when (sort) {
-        // Top voted is YouTube's ranking; off the server it behaves like Default.
-        DEFAULT, TOP -> if (desc) items.reversed() else items
-        NEWEST, OLDEST -> if (((sort == NEWEST) != desc) == baseNewestFirst) items else items.reversed()
-        PLAYS -> items.sortedWith { a, b -> dir * (plays[b.videoId] ?: 0L).compareTo(plays[a.videoId] ?: 0L) }
-        // Album is a grouping: inside one album the playlist's own order stands, and descending
-        // reverses the albums, not the tracks within one.
-        ALBUM ->
-            items.sortedWith(
-                compareBy<Track> { it.album?.name.isNullOrEmpty() }
-                    .then { a, b -> dir * compareText(a.album?.name.orEmpty(), b.album?.name.orEmpty()) },
-            )
-        // Title orders an artist's block; on a title sort the tiebreak is a no-op.
-        TITLE, ARTIST -> {
-            val key: (Track) -> String = if (sort == TITLE) Track::title else { t -> t.artistText }
-            items.sortedWith { a, b ->
-                dir * compareText(key(a), key(b)).let { if (it != 0) it else compareText(a.title, b.title) }
-            }
-        }
-    }
-}
+): List<Track> = sortRows(items, { it }, sort, baseNewestFirst, desc, plays)
 
 /**
  * A phone playlist's rows, given in stored (Custom order) position, in [sort]. Unlike a YouTube
@@ -150,9 +182,6 @@ fun sortPhonePlaylist(
 ): List<Pair<SongEntity, PairSongLocalPlaylist>> {
     if (sort.isDefault || rows.size < 2) return rows
     val base = if (sort.sort == NEWEST || sort.sort == OLDEST) rows.sortedBy { it.second.inPlaylist } else rows
-    // By identity, not videoId: a song can sit in a playlist twice.
-    val row = IdentityHashMap<Track, Pair<SongEntity, PairSongLocalPlaylist>>()
-    val tracks = base.map { r -> r.first.toTrack().also { row[it] = r } }
     val plays = rows.associate { it.first.videoId to it.first.totalPlayTime }
-    return sortTracks(tracks, sort.sort, baseNewestFirst = false, desc = sort.desc, plays = plays).map { row.getValue(it) }
+    return sortRows(base, { it.first.toTrack() }, sort.sort, baseNewestFirst = false, desc = sort.desc, plays = plays)
 }

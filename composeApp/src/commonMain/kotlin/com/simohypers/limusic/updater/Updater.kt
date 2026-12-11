@@ -10,8 +10,8 @@ import com.simohypers.limusic.utils.VersionManager
 import com.simohypers.limusic.utils.compareVersions
 import com.simohypers.limusic.utils.isPrerelease
 import com.simohypers.limusic.utils.isVersion
+import com.simohypers.limusic.network.platformHttpClient
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -90,7 +90,7 @@ object Updater {
     private val json = Json { ignoreUnknownKeys = true }
 
     // ponytail: lives as long as the process, like artworkTintHttpClient
-    private val http by lazy { HttpClient(CIO) }
+    private val http by lazy { platformHttpClient() }
 
     private val identity get() = getKoin().get<AppIdentity>()
 

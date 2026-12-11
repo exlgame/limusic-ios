@@ -6,6 +6,8 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import com.simohypers.limusic.expect.decimalNumber
+import com.simohypers.limusic.expect.groupedNumber
 import limusic.composeapp.generated.resources.sleep_timer_hint
 import limusic.composeapp.generated.resources.sleep_timer_minutes
 import limusic.composeapp.generated.resources.sleep_timer_hour
@@ -311,8 +313,8 @@ fun InfoPlayerBottomSheet(
             val info = screenDataState.songInfoData
             val about =
                 listOfNotNull(
-                    info?.viewCount?.let { stringResource(Res.string.song_info_plays) to "%,d".format(it) },
-                    info?.like?.let { stringResource(Res.string.song_info_likes) to "%,d".format(it) },
+                    info?.viewCount?.let { stringResource(Res.string.song_info_plays) to groupedNumber(it) },
+                    info?.like?.let { stringResource(Res.string.song_info_likes) to groupedNumber(it) },
                     info?.uploadDate?.takeIf { it.isNotBlank() }?.let { stringResource(Res.string.song_info_uploaded) to it },
                 )
             val stream =
@@ -320,8 +322,8 @@ fun InfoPlayerBottomSheet(
                     format?.codecs?.takeIf { it.isNotBlank() }?.let { stringResource(Res.string.codec) to it },
                     format?.bitrate?.let { stringResource(Res.string.bitrate) to "${it / 1000} kbps" },
                     format?.sampleRate?.let { stringResource(Res.string.song_info_sample_rate) to "${it / 1000.0}".removeSuffix(".0") + " kHz" },
-                    format?.contentLength?.let { stringResource(Res.string.song_info_size) to "%.1f MB".format(it / 1_048_576.0) },
-                    format?.loudnessDb?.let { stringResource(Res.string.song_info_loudness) to "%.1f dB".format(it) },
+                    format?.contentLength?.let { stringResource(Res.string.song_info_size) to decimalNumber(it / 1_048_576.0, 1) + " MB" },
+                    format?.loudnessDb?.let { stringResource(Res.string.song_info_loudness) to decimalNumber(it, 1) + " dB" },
                     format?.bpm?.let { stringResource(Res.string.bpm) to it.toString() },
                     listOfNotNull(format?.musicKey, format?.keyScale).joinToString(" ").takeIf { it.isNotBlank() }?.let {
                         stringResource(Res.string.key) to it
@@ -1320,7 +1322,7 @@ fun PlaybackSpeedPitchBottomSheet(
                             )
                         }
                         Text(
-                            text = "x${String.format("%.1f", playbackSpeed)}",
+                            text = "x${decimalNumber(playbackSpeed.toDouble(), 1)}",
                             style = typo().titleMedium,
                             color = rememberSurfaceDarkColors().subtitle,
                             modifier = Modifier.widthIn(min = 60.dp),

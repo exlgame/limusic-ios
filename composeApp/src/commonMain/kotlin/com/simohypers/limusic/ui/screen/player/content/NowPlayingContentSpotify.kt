@@ -159,6 +159,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
+import com.simohypers.limusic.expect.groupedNumber
 import limusic.composeapp.generated.resources.Res
 import limusic.composeapp.generated.resources.artists
 import limusic.composeapp.generated.resources.audio_output
@@ -1507,7 +1508,7 @@ fun NowPlayingContentSpotify(
                                         text =
                                             stringResource(
                                                 Res.string.view_count,
-                                                "%,d".format(state.screenData.songInfoData?.viewCount),
+                                                groupedNumber(state.screenData.songInfoData?.viewCount ?: 0L),
                                             ),
                                         style = typo().labelMedium,
                                         color = Color.White,

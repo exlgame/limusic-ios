@@ -70,8 +70,8 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.simohypers.limusic.expect.graphemeClusters
 import com.simohypers.limusic.extension.ParsedRichSyncLine
-import java.text.BreakIterator
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -162,19 +162,7 @@ private fun String.separable(): Boolean {
     return true
 }
 
-private fun graphemes(text: String): List<String> {
-    val it = BreakIterator.getCharacterInstance()
-    it.setText(text)
-    val out = mutableListOf<String>()
-    var start = it.first()
-    var end = it.next()
-    while (end != BreakIterator.DONE) {
-        out += text.substring(start, end)
-        start = end
-        end = it.next()
-    }
-    return out
-}
+private fun graphemes(text: String): List<String> = graphemeClusters(text)
 
 /**
  * A held note's letter glows from when it is reached until a moment after the whole note ends,

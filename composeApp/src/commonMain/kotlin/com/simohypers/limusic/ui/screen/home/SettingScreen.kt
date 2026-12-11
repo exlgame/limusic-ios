@@ -101,6 +101,7 @@ import com.simohypers.limusic.expect.ui.fileSaverResult
 import com.simohypers.limusic.expect.ui.folderPickerResult
 import com.simohypers.limusic.expect.ui.openEqResult
 import com.simohypers.limusic.extension.barBlurStyle
+import com.simohypers.limusic.expect.timestampWithSeconds
 import com.simohypers.limusic.extension.bytesToMB
 import com.simohypers.limusic.extension.isTwoLetterCode
 import com.simohypers.limusic.extension.isValidProxyHost
@@ -156,9 +157,6 @@ import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1942,10 +1940,7 @@ fun SettingScreen(
                                                 if (autoBackupLastTime == 0L) {
                                                     stringResource(Res.string.never)
                                                 } else {
-                                                    DateTimeFormatter
-                                                        .ofPattern("yyyy-MM-dd HH:mm:ss")
-                                                        .withZone(ZoneId.systemDefault())
-                                                        .format(Instant.ofEpochMilli(autoBackupLastTime))
+                                                    timestampWithSeconds(autoBackupLastTime)
                                                 },
                                         )
                                     }

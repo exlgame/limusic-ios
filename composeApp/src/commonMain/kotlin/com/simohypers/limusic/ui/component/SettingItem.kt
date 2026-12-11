@@ -29,9 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.toUpperCase
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.simohypers.limusic.Platform
@@ -198,7 +196,7 @@ fun SettingGroup(
     Column(modifier.fillMaxWidth().padding(top = 24.dp)) {
         if (title != null) {
             Text(
-                text = title.toUpperCase(Locale.current),
+                text = title.uppercase(),
                 // The headers' size from before the groups; only the weight drops, so they step back.
                 style = typo().labelMedium.copy(fontWeight = FontWeight.Normal),
                 modifier = Modifier.padding(start = SettingRowPaddingHorizontal, end = SettingRowPaddingHorizontal, bottom = 8.dp),
