@@ -18,6 +18,12 @@ kotlin {
         withHostTest {}
     }
 
+    // iOS targets. Japanese/Chinese romanization needs a real analyzer on Android; on iOS the
+    // expect/actual contract is "return null, leave the line alone" (see PlatformRomanizer), so
+    // the actuals are no-ops and no dictionary ships.
+    iosArm64()
+    iosSimulatorArm64()
+
     // Source set declarations.
     // Declaring a target automatically creates a source set with the same name. By default, the
     // Kotlin Gradle Plugin creates additional source sets that depend on each other, since it is
@@ -36,7 +42,6 @@ kotlin {
                 implementation(libs.ktor.client.content.negotiation)
                 implementation(libs.ktor.serialization.kotlinx.json)
                 implementation(libs.kotlinx.serialization.json)
-                implementation(libs.kotlin.reflect)
             }
         }
 
@@ -66,6 +71,9 @@ kotlin {
                 // declared dependency is junit at test scope.
                 implementation(libs.kuromoji.ipadic)
                 implementation(libs.pinyin4j)
+                // Declared but not imported anywhere in commonMain; kept off the common classpath
+                // because kotlin-reflect has no Kotlin/Native build.
+                implementation(libs.kotlin.reflect)
             }
         }
 

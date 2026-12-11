@@ -1,5 +1,7 @@
 package com.simohypers.limusic.common
 
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +29,15 @@ object Connectivity {
 
     private var network: Long? = null
 
+    // atomicfu's lock rather than `synchronized(this)`: the stdlib function only exists on the JVM,
+    // and this object is compiled for iOS too. On Android/JVM it is the same object monitor.
+    private val lock = SynchronizedObject()
+
     /** The default network is now [network] (null: none), validated or not. */
     fun update(
         network: Long?,
         validated: Boolean,
-    ) = synchronized(this) {
+    ) = synchronized(lock) {
         val old = _state.value
         val fresh = network != null && (network != this.network || (validated && !old.validated))
         this.network = network
@@ -40,7 +46,7 @@ object Connectivity {
 
     /** [network] went away. Only the default one's loss matters; an old one dropping after a switch does not. */
     fun lost(network: Long) =
-        synchronized(this) {
+        synchronized(lock) {
             if (network == this.network) update(null, false)
         }
 

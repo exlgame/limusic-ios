@@ -15,6 +15,10 @@ kotlin {
         withHostTest {}
     }
 
+    // iOS targets: JSON over Ktor websockets and atomicfu locks, all multiplatform.
+    iosArm64()
+    iosSimulatorArm64()
+
     sourceSets {
         commonMain {
             dependencies {

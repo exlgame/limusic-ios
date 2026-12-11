@@ -1,5 +1,6 @@
 package com.simohypers.limusic.ktorext.encoding
 
+import io.ktor.client.plugins.compression.ContentEncodingConfig
 import io.ktor.util.ContentEncoder
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
@@ -27,4 +28,6 @@ object BrotliEncoder : ContentEncoder {
     ): ByteWriteChannel = throw UnsupportedOperationException("Encode not implemented by the library yet.")
 }
 
-actual fun createBrotliEncoder(): ContentEncoder = BrotliEncoder
+actual fun ContentEncodingConfig.brotli(quality: Float?) {
+    customEncoder(BrotliEncoder, quality)
+}

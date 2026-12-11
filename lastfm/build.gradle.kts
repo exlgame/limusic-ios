@@ -15,6 +15,10 @@ kotlin {
         withHostTest {}
     }
 
+    // iOS targets: this module is common Kotlin plus okio and Ktor, both multiplatform.
+    iosArm64()
+    iosSimulatorArm64()
+
     sourceSets {
         commonMain {
             dependencies {

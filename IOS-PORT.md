@@ -1,7 +1,27 @@
 # Limusic → iOS (IPA)
 
 Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/limusic-android)
-(GPL‑3.0) et tout le travail de portage vers iOS.
+(GPL‑3.0) et le travail de portage vers iOS.
+
+---
+
+## 0. État d'avancement
+
+| Étape | État |
+|---|---|
+| Import du code + dépôt git + remote `upstream` | fait |
+| Audit de l'architecture et des blocages | fait |
+| Cibles iOS sur `core/common`, `core/domain`, `ktorExt`, `lastfm`, `listenTogether`, `lyricsService` | fait |
+| Moteur Ktor Darwin + Brotli iOS | fait |
+| Romanisation ja/zh derrière des actuals no-op iOS | fait |
+| Gate CI `ios-foundation` (compilation klib Apple) | fait |
+| Cible iOS de `composeApp` + coquille Xcode | à faire |
+| Lecteur AVPlayer, couche `core/data`, écrans | à faire |
+| IPA signée / sideload | après la phase 2 |
+
+**Rien n'a été compilé sur cette machine** : elle est sous Linux, sans JDK, sans SDK Android et
+sans Xcode. Le premier vrai test est le workflow `.github/workflows/ios-foundation.yml`, à lancer
+depuis GitHub Actions une fois le dépôt poussé (§6).
 
 ---
 
@@ -21,72 +41,120 @@ Deux verrous, indépendants l'un de l'autre :
 
 La bonne nouvelle : le projet est déjà architecturé en **Kotlin Multiplatform / Compose
 Multiplatform** (736 fichiers dans `commonMain`, 162 déclarations `expect`, `ktor-client-darwin`
-déjà présent dans le catalogue de versions). L'UI et la logique métier sont donc *pensées* pour
-être partagées ; il « suffit » d'écrire les `actual` iOS et le lecteur audio.
+déjà présent dans le catalogue). L'UI et la logique métier sont donc *pensées* pour être partagées.
 
 ---
 
-## 2. Ce qui bloque, concrètement
+## 2. Ce qui a été changé dans ce dépôt
 
-| Sujet | Android aujourd'hui | iOS demain |
+### `core/common`
+- Ajout de `iosArm64()` et `iosSimulatorArm64()`.
+- `Connectivity` utilisait `synchronized(this)`, qui n'existe que sur la JVM. Remplacé par le
+  verrou `kotlinx.atomicfu.locks.SynchronizedObject`, le même choix que `ServerClock` dans
+  `listenTogether`. La dépendance `atomicfu` est ajoutée à `commonMain`.
+- Les fichiers Android-only (`watchConnectivity`, `DownloadFolder`) restent dans `androidMain` :
+  ils ne sont référencés que par le point d'entrée Android.
+
+### `ktorExt`
+- Ajout des cibles iOS.
+- `Engine.ios.kt` : moteur **Darwin** (NSURLSession), équivalent iOS du pool OkHttp.
+- `BrotliEncoder.ios.kt` : **no-op** volontaire. NSURLSession négocie et décompresse `br` tout
+  seul ; enregistrer un second décodeur décompresserait un corps déjà décompressé.
+- `createBrotliEncoder()` (expect) remplacé par une extension `ContentEncodingConfig.brotli()`
+  (expect/actual), ce qui permet à iOS de ne rien enregistrer sans casser l'appel
+  `brotli(1.0F)` présent dans `kotlinYtmusicScraper` et `lyricsService`.
+- `ktor-client-cio` déplacé de `commonMain` vers `androidMain` : il n'est utilisé que par
+  `composeApp`, qui le déclare lui-même. Les cibles iOS ne le résolvent plus.
+- `ktor-client-darwin` ajouté à `iosMain`.
+
+### `lastfm` et `listenTogether`
+- Ajout des cibles iOS. Ces deux modules n'utilisent que du Kotlin commun, du JSON, okio, atomicfu
+  et Ktor : aucune couche `actual` à écrire.
+
+### `core/domain`
+- Ajout des cibles iOS. Le `commonMain` ne contient que des modèles, des interfaces et des
+  annotations Room : aucun type Android, aucun Media3, aucun `expect`.
+- `kotlin-parcelize` et KSP restent déclarés ; ils ne s'appliquent qu'aux compilations JVM, et
+  aucune classe `@Parcelize` n'est utilisée.
+
+### `lyricsService`
+- Ajout des cibles iOS.
+- `PlatformRomanizer.ios.kt` : `japanese()` et `chinese()` renvoient `null`, ce que les appelants
+  traitent déjà comme « laisser la ligne telle quelle » (c'est écrit dans le contrat de l'`expect`).
+- `RomanizationDictionaryPack.ios.kt` : `isReady()` renvoie `true`, `download()` réussit
+  immédiatement — aucune UI de téléchargement inutile.
+- `kotlin-reflect` déplacé de `commonMain` vers `androidMain` : il n'était importé nulle part et
+  n'a pas de build Kotlin/Native.
+
+### CI
+- `.github/workflows/ios-foundation.yml` : compile les quatre modules pour `iosArm64` et
+  `iosSimulatorArm64` sur un runner macOS 15. Déclenchement manuel (`workflow_dispatch`).
+
+---
+
+## 3. Ce que l'audit a révélé (à traiter aux phases suivantes)
+
+| Module | Blocage | Solution prévue |
 |---|---|---|
-| UI | Compose Multiplatform (`commonMain`) | Réutilisable tel quel via la cible iOS de CMP |
-| Lecture audio | Media3 / ExoPlayer | `AVPlayer` + `AVAudioSession` (à écrire) |
-| Session média, écran verrouillé | `MediaSessionService` | `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` |
-| Téléchargements | WorkManager + MediaStore | URLSession + `FileManager` (background transfer) |
-| Widget | Glance / AppWidget | WidgetKit (SwiftUI) |
-| Android Auto | Car App Library | CarPlay (entitlement Apple, à demander) |
-| Signature des streams YouTube | QuickJS / Faraday (Android) | JavaScriptCore (à écrire) |
-| Notifications, permissions, partage, PIP | APIs Android | `UNUserNotificationCenter`, `Photos`, `ShareLink`… |
-| QR (Listen Together) | CameraX + ZXing | `AVCaptureSession` + Vision |
-| Chiffrement / Brotli | JVM | CommonCrypto / libbrotli |
+| `core/domain` | `kotlin-parcelize` déclaré (inutilisé), KSP/Room | cibles iOS ajoutées ; à surveiller en CI |
+| `core/data` | Room + KSP, DataStore, OkHttp/Media3, 16 `expect` | Room KMP, DataStore KMP, actuals iOS, Keychain |
+| `kotlinYtmusicScraper` | QuickJS / Faraday sur `androidMain`, PO token WebView | JavaScriptCore + `WKWebView` |
+| `lyricsService` | kuromoji/pinyin4j sur `androidMain` | actuals iOS no-op ajoutés |
+| `media3`, `media3-ui` | bibliothèques Android pures | remplacer par AVPlayer / AVAudioEngine |
+| `cast-empty`, `crashlytics-empty` | `android.library` | stubs iOS ou suppression des dépendances |
+| `composeApp` | Coil/OkHttp, CIO, Media3, CameraX, 55 `expect` | cible CMP iOS + actuals UI + lecteur |
+| `androidApp` | activité, services, widget, Android Auto | coquille Xcode + WidgetKit/CarPlay |
 
-Les 162 `expect` sont répartis ainsi : `composeApp` 55, `core/data` 16, `ktorExt` 4,
-`kotlinYtmusicScraper` 4, `lyricsService` 3.
+Détail utile : les modules déclarent déjà `iosArm64`/`iosSimulatorArm64` nulle part, mais les
+commentaires du code mentionnent explicitement Darwin et « the iOS compilation, which gets a no-op
+actual » — l'architecture était anticipée.
 
 ---
 
-## 3. Stratégie retenue : porter le vrai projet, par phases
+## 4. Stratégie retenue : porter le vrai projet, par phases
 
 On garde le code, on ajoute une cible iOS, et on remplace la couche Android par des `actual` iOS.
 C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde Limusic *entier*
 (comptes, paroles, Last.fm, Listen Together, téléchargements, thèmes…).
 
-### Phase 0 — Fondations (cette session)
-- [x] Code importé dans ce dossier, dépôt git initialisé, licence GPL‑3.0 conservée.
-- [x] Ce document.
-- [ ] Dépôt GitHub + workflow macOS (voir §5).
-- [ ] Ajout des cibles `iosArm64` / `iosSimulatorArm64` aux modules KMP.
-- [ ] `iosApp/` : coquille Xcode (XcodeGen) qui embarque le framework Kotlin.
+### Phase 0 — Fondations (faite ici)
+- [x] Code importé, dépôt git initialisé, licence GPL‑3.0 conservée.
+- [x] Audit et document.
+- [x] Cibles iOS sur `core/common`, `ktorExt`, `lastfm`, `listenTogether`.
+- [x] Gate CI de compilation Apple.
+- [x] Dépôt GitHub : à pousser (§6).
 
 ### Phase 1 — Cœur partagé qui compile pour iOS
-- [ ] `ktorExt` : moteur `Darwin`, Brotli (libbrotli), logging.
-- [ ] `kotlinYtmusicScraper` : `QuickJsEngine`/`FaradayJsDecoder` via JavaScriptCore,
-      PO token via `WKWebView`, signature des streams.
-- [ ] `core/data` : SQLDelight/Room‑KMP ou SQLite, Keychain pour les cookies, DataStore.
-- [ ] `lyricsService`, `lastfm`, `listenTogether` : `actual` iOS.
-- [ ] Critère de sortie : `./gradlew :kotlinYtmusicScraper:compileKotlinIosArm64` passe en CI.
+- [x] `ktorExt` : Darwin + Brotli.
+- [x] `common`, `domain`, `lastfm`, `listenTogether`, `lyricsService`.
+- [ ] `kotlinYtmusicScraper` : JavaScriptCore pour QuickJS/Faraday, PO token via `WKWebView`,
+      signature des streams.
+- [ ] `core/data` : Room KMP, DataStore KMP, Keychain, actuals (fichiers, device name, cookies).
+- [ ] Critère de sortie : `:kotlinYtmusicScraper:compileKotlinIosArm64` et
+      `:data:compileKotlinIosArm64` passent en CI.
 
 ### Phase 2 — UI + lecteur
 - [ ] Activer la cible iOS de Compose Multiplatform sur `composeApp`.
 - [ ] Remplacer les 55 `expect` d'UI par leurs `actual` iOS (barres système, permissions,
       partage, PIP, caméra, dynamic color, WebView…).
+- [ ] Retirer `coil-network-okhttp` du common (utiliser le fetcher Ktor/Darwin).
 - [ ] Lecteur `AVPlayer` + file d'attente + crossfade/égaliseur (AVAudioEngine) + vitesse.
-- [ ] Navigation, thèmes, animations : devraient passer sans réécriture.
+- [ ] `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` pour l'écran verrouillé.
+- [ ] Coquille `iosApp/` (XcodeGen) qui héberge `ComposeUIViewController`.
+- [ ] Critère de sortie : l'app se lance sur simulateur et lit un morceau.
 
 ### Phase 3 — Le reste
-- [ ] Lecture en arrière-plan, écran verrouillé, interruptions, AirPods.
 - [ ] Téléchargements hors ligne, sauvegarde/restauration, partage d'images.
 - [ ] Widget WidgetKit, CarPlay (optionnel, entitlement Apple).
 - [ ] Signature, icônes, TestFlight.
 
 ### Phase 4 — Distribution
-- [ ] IPA non signé via CI → signature Sideloadly/AltStore (voir §4).
+- [ ] IPA non signé via CI → signature Sideloadly/AltStore (§5).
 - [ ] Plus tard : compte développeur Apple (99 $/an) pour TestFlight / 1 an de validité.
 
 ---
 
-## 4. Comment obtenir un IPA sideloadable
+## 5. Comment obtenir un IPA sideloadable
 
 L'IPA sera produit par un **runner macOS de GitHub Actions** (gratuit pour un dépôt public) :
 
@@ -99,7 +167,7 @@ mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/Limusic.app Payl
 zip -r Limusic-unsigned.ipa Payload
 ```
 
-Puis, sur ton PC (Windows ou Mac) ou directement depuis l'iPhone :
+Puis, sur ton PC (Windows ou Mac) ou depuis l'iPhone :
 
 1. **Sideloadly** (Windows/Mac) ou **AltStore** : connecte l'iPhone, glisse l'IPA,
    connecte-toi avec ton Apple ID.
@@ -111,19 +179,19 @@ Puis, sur ton PC (Windows ou Mac) ou directement depuis l'iPhone :
 
 ---
 
-## 5. Publier sur ton GitHub
+## 6. Publier sur ton GitHub
 
-Le dossier est déjà un dépôt git avec un premier commit. Il ne manque que l'authentification.
+Le dossier est déjà un dépôt git avec ses commits. Il ne manque que le dépôt distant et
+l'authentification.
 
 ### Option A — GitHub CLI (recommandé)
 ```bash
-# installer gh (aucun sudo nécessaire)
 mkdir -p ~/.local/bin
 curl -fsSL https://github.com/cli/cli/releases/latest/download/gh_*_linux_amd64.tar.gz \
   | tar -xz -C /tmp && cp /tmp/gh_*/bin/gh ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"
 
-gh auth login            # choisir GitHub.com → HTTPS → login par navigateur
+gh auth login            # GitHub.com → HTTPS → login par navigateur
 gh repo create <ton-compte>/limusic-ios --private --source=. --remote=origin --push
 ```
 
@@ -135,17 +203,19 @@ git push -u origin main
 
 ### Remarques
 - Le projet amont est sous **GPL‑3.0** : un port dérivé doit rester GPL‑3.0 et publier ses sources.
-  Le fichier `LICENSE` et l'attribution à SimoHypers / SimpMusic sont conservés.
+  `LICENSE` et l'attribution à SimoHypers / SimpMusic sont conservés.
 - Pense à `git config user.name` / `user.email` avant de pousser.
-- Remote amont ajouté sous le nom `upstream` pour pouvoir suivre les mises à jour Android.
+- Le remote `upstream` pointe vers le dépôt Android pour suivre les mises à jour.
+- Une fois poussé, lance **Actions → iOS foundation → Run workflow** : c'est le premier verdict
+  réel sur la compilation Apple.
 
 ---
 
-## 6. Réalité des délais
+## 7. Réalité des délais
 
 | Jalon | Effort réaliste |
 |---|---|
-| Phase 0 + CI | 1–2 jours |
+| Phase 0 (faite) | 1–2 jours |
 | Cœur partagé compilant sur iOS | 1–2 semaines |
 | UI + lecteur utilisables | 3–6 semaines |
 | Parité complète | plusieurs mois |

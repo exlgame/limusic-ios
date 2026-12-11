@@ -19,6 +19,11 @@ kotlin {
         minSdk = 26
     }
 
+    // iOS targets. The engine actual is Darwin (NSURLSession) rather than OkHttp; everything else
+    // in this module is common code.
+    iosArm64()
+    iosSimulatorArm64()
+
     // Source set declarations.
     // Declaring a target automatically creates a source set with the same name. By default, the
     // Kotlin Gradle Plugin creates additional source sets that depend on each other, since it is
@@ -30,7 +35,6 @@ kotlin {
                 implementation(libs.kotlin.stdlib)
                 // Add KMP dependencies here
                 api(libs.ktor.client.core)
-                api(libs.ktor.client.cio)
                 implementation(libs.ktor.client.encoding)
             }
         }
@@ -47,7 +51,18 @@ kotlin {
                 // commonMain by default and will correctly pull the Android artifacts of any KMP
                 // dependencies declared in commonMain.
                 implementation(libs.ktor.client.okhttp)
+                // Only composeApp's own tint/updater clients ask for CIO, and they declare it
+                // themselves; keeping it out of commonMain means the iOS targets never have to
+                // resolve a JVM-oriented engine.
+                api(libs.ktor.client.cio)
                 implementation(libs.brotli.dec)
+            }
+        }
+
+        iosMain {
+            dependencies {
+                // NSURLSession-backed engine, the Apple counterpart of OkHttp above.
+                api(libs.ktor.client.darwin)
             }
         }
 
