@@ -1,0 +1,555 @@
+package com.simohypers.limusic.data.mediaservice
+
+import com.simohypers.limusic.domain.data.player.GenericCastState
+import com.simohypers.limusic.domain.data.player.GenericMediaItem
+import com.simohypers.limusic.domain.data.player.GenericPlaybackParameters
+import com.simohypers.limusic.domain.data.player.PlayerConstants
+import com.simohypers.limusic.domain.data.player.PlayerError
+import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerInterface
+import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerListener
+import com.simohypers.limusic.logger.Logger
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.useContents
+import kotlinx.coroutines.Dispatchers
+import platform.AVFAudio.AVAudioSession
+import platform.AVFAudio.AVAudioSessionCategoryPlayback
+import platform.AVFAudio.setActive
+import platform.AVFoundation.AVPlayer
+import platform.AVFoundation.AVPlayerItem
+import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemStatusFailed
+import platform.AVFoundation.AVPlayerItemStatusReadyToPlay
+import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
+import platform.AVFoundation.AVURLAsset
+import platform.AVFoundation.CMTimeRangeValue
+import platform.AVFoundation.addPeriodicTimeObserverForInterval
+import platform.AVFoundation.currentItem
+import platform.AVFoundation.currentTime
+import platform.AVFoundation.duration
+import platform.AVFoundation.error
+import platform.AVFoundation.loadedTimeRanges
+import platform.AVFoundation.pause
+import platform.AVFoundation.play
+import platform.AVFoundation.rate
+import platform.AVFoundation.removeTimeObserver
+import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import platform.AVFoundation.seekToTime
+import platform.AVFoundation.status
+import platform.AVFoundation.timeControlStatus
+import platform.AVFoundation.volume
+import platform.CoreMedia.CMTimeGetSeconds
+import platform.CoreMedia.CMTimeMakeWithSeconds
+import platform.CoreMedia.CMTimeRangeGetEnd
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSURL
+import platform.Foundation.NSValue
+import platform.darwin.NSObjectProtocol
+import kotlin.math.roundToLong
+
+/**
+ * AVPlayer backend for [MediaPlayerInterface].
+ *
+ * The queue, the shuffle order and the repeat policy are owned by the common playback handler;
+ * this class mirrors them and plays one item at a time. It deliberately starts from a single
+ * AVPlayer rather than AVQueuePlayer: the handler replaces the whole queue often, and one item
+ * makes a replacement an explicit, observable event.
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal class AvPlayerMediaPlayer : MediaPlayerInterface {
+    private val player = AVPlayer().apply {
+        automaticallyWaitsToMinimizeStalling = true
+        preventsDisplaySleepDuringVideoPlayback = false
+    }
+    private val listeners = mutableListOf<MediaPlayerListener>()
+
+    private var items = emptyList<GenericMediaItem>()
+    private var index = -1
+    private var playerItem: AVPlayerItem? = null
+    private var endObserver: NSObjectProtocol? = null
+    private var timeObserver: Any? = null
+
+    private var currentState = PlayerConstants.STATE_IDLE
+    private var lastIsPlaying = false
+    private var lastLoading = false
+    private var lastBufferedPosition = 0L
+    private var lastDuration = 0L
+    private var stopped = false
+    private var reportedFailure = false
+
+    private var _playWhenReady = false
+    private var _volume = 1f
+    private var _playbackParameters = GenericPlaybackParameters.DEFAULT
+
+    init {
+        // Playback, not ambient: otherwise the silent switch mutes the app, like Media3 does not.
+        AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
+        AVAudioSession.sharedInstance().setActive(true, error = null)
+        timeObserver =
+            player.addPeriodicTimeObserverForInterval(CMTimeMakeWithSeconds(0.5, 600), null) {
+                tick()
+            }
+    }
+
+    // ---------------------------------------------------------------- playback control
+
+    override fun play() {
+        _playWhenReady = true
+        stopped = false
+        player.play()
+        applyRate()
+        tick()
+    }
+
+    override fun pause() {
+        _playWhenReady = false
+        player.pause()
+        tick()
+    }
+
+    override fun stop() {
+        _playWhenReady = false
+        stopped = true
+        player.pause()
+        player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
+        setState(PlayerConstants.STATE_IDLE)
+        notifyIsPlaying(false)
+        notifyLoading(false)
+    }
+
+    override fun seekTo(positionMs: Long) {
+        player.seekToTime(
+            CMTimeMakeWithSeconds(positionMs / 1000.0, 600),
+            toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
+            toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
+        )
+        notifySeeked(positionMs)
+    }
+
+    override fun seekTo(
+        mediaItemIndex: Int,
+        positionMs: Long,
+    ) {
+        if (mediaItemIndex !in items.indices) return
+        load(mediaItemIndex, positionMs, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+    }
+
+    override fun seekBack() = seekTo((currentPosition - SEEK_STEP_MS).coerceAtLeast(0L))
+
+    override fun seekForward() = seekTo(currentPosition + SEEK_STEP_MS)
+
+    override fun seekToNext() {
+        if (hasNextMediaItem()) {
+            load(index + 1, 0L, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        }
+    }
+
+    override fun seekToPrevious() {
+        if (currentPosition > PREV_REWIND_MS) {
+            seekTo(0L)
+        } else {
+            seekToPreviousMediaItem()
+        }
+    }
+
+    override fun seekToPreviousMediaItem() {
+        if (hasPreviousMediaItem()) {
+            load(index - 1, 0L, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        }
+    }
+
+    override fun prepare() = Unit
+
+    // ---------------------------------------------------------------- queue
+
+    override fun setMediaItem(mediaItem: GenericMediaItem) {
+        items = listOf(mediaItem)
+        index = -1
+        notifyTimeline()
+        load(0, 0L, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+    }
+
+    override fun addMediaItem(mediaItem: GenericMediaItem) {
+        items = items + mediaItem
+        notifyTimeline()
+    }
+
+    override fun addMediaItem(
+        index: Int,
+        mediaItem: GenericMediaItem,
+    ) {
+        val at = index.coerceIn(0, items.size)
+        items = items.toMutableList().apply { add(at, mediaItem) }
+        if (at <= this.index) this.index++
+        notifyTimeline()
+    }
+
+    override fun removeMediaItem(index: Int) {
+        if (index !in items.indices) return
+        val wasCurrent = index == this.index
+        items = items.toMutableList().apply { removeAt(index) }
+        when {
+            wasCurrent -> {
+                if (items.isEmpty()) clearMediaItems()
+                else load(this.index.coerceAtMost(items.lastIndex), 0L, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+            }
+            index < this.index -> this.index--
+        }
+        notifyTimeline()
+    }
+
+    override fun moveMediaItem(
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        if (fromIndex !in items.indices || toIndex !in items.indices) return
+        val list = items.toMutableList()
+        val moved = list.removeAt(fromIndex)
+        list.add(toIndex, moved)
+        items = list
+        index =
+            when {
+                fromIndex == index -> toIndex
+                fromIndex < index && toIndex >= index -> index - 1
+                fromIndex > index && toIndex <= index -> index + 1
+                else -> index
+            }
+        notifyTimeline()
+    }
+
+    override fun clearMediaItems() {
+        items = emptyList()
+        index = -1
+        playerItem = null
+        detachItemObserver()
+        player.replaceCurrentItemWithPlayerItem(null)
+        setState(PlayerConstants.STATE_IDLE)
+        notifyTimeline()
+    }
+
+    override fun setQueue(
+        items: List<GenericMediaItem>,
+        currentIndex: Int,
+        startPositionMs: Long,
+        reload: Boolean,
+        playWhenReady: Boolean?,
+    ) {
+        val target = currentIndex.coerceIn(0, items.lastIndex.coerceAtLeast(0))
+        val same = !reload && items.getOrNull(target)?.mediaId == currentMediaItem?.mediaId
+        this.items = items
+        index = target
+        playWhenReady?.let { _playWhenReady = it }
+        if (items.isEmpty()) {
+            clearMediaItems()
+            return
+        }
+        if (same) {
+            // The playing item stays; only the order around it changed.
+            if (playWhenReady != null) {
+                if (playWhenReady) player.play() else player.pause()
+            }
+            notifyTimeline()
+        } else {
+            load(target, startPositionMs, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+        }
+    }
+
+    override fun replaceMediaItem(
+        index: Int,
+        mediaItem: GenericMediaItem,
+    ) {
+        if (index !in items.indices) return
+        items = items.toMutableList().apply { this[index] = mediaItem }
+        if (index == this.index) {
+            load(index, currentPosition, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
+        }
+        notifyTimeline()
+    }
+
+    override fun getMediaItemAt(index: Int): GenericMediaItem? = items.getOrNull(index)
+
+    override fun getCurrentMediaTimeLine(): List<GenericMediaItem> = items
+
+    /** The handler owns shuffle order; the player's own timeline is never shuffled. */
+    override fun getUnshuffledIndex(shuffledIndex: Int): Int = shuffledIndex
+
+    // ---------------------------------------------------------------- state
+
+    override val isPlaying: Boolean
+        get() = player.timeControlStatus == AVPlayerTimeControlStatusPlaying
+
+    override val currentPosition: Long
+        get() {
+            val seconds = CMTimeGetSeconds(player.currentTime())
+            return if (seconds.isFinite() && seconds >= 0.0) (seconds * 1000).roundToLong() else 0L
+        }
+
+    override val duration: Long
+        get() = lastDuration
+
+    override val bufferedPosition: Long
+        get() = lastBufferedPosition
+
+    override val bufferedPercentage: Int
+        get() = if (lastDuration <= 0L) 0 else (lastBufferedPosition * 100 / lastDuration).toInt().coerceIn(0, 100)
+
+    override val currentMediaItem: GenericMediaItem?
+        get() = items.getOrNull(index)
+
+    override val currentMediaItemIndex: Int
+        get() = index
+
+    override val mediaItemCount: Int
+        get() = items.size
+
+    override val contentPosition: Long
+        get() = currentPosition
+
+    override val playbackState: Int
+        get() = currentState
+
+    override fun hasNextMediaItem(): Boolean =
+        index + 1 < items.size || (repeatMode == PlayerConstants.REPEAT_MODE_ALL && items.size > 1)
+
+    override fun hasPreviousMediaItem(): Boolean =
+        index > 0 || (repeatMode == PlayerConstants.REPEAT_MODE_ALL && items.size > 1)
+
+    override var shuffleModeEnabled: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            listeners.toList().forEach { it.onShuffleModeEnabledChanged(value, items) }
+        }
+
+    override var repeatMode: Int = PlayerConstants.REPEAT_MODE_OFF
+        set(value) {
+            if (field == value) return
+            field = value
+            listeners.toList().forEach { it.onRepeatModeChanged(value) }
+        }
+
+    override var playWhenReady: Boolean
+        get() = _playWhenReady
+        set(value) {
+            _playWhenReady = value
+            if (value) play() else pause()
+        }
+
+    override var playbackParameters: GenericPlaybackParameters
+        get() = _playbackParameters
+        set(value) {
+            _playbackParameters = value
+            applyRate()
+        }
+
+    override val audioSessionId: Int
+        get() = PlayerConstants.AUDIO_SESSION_ID_UNSET
+
+    override var volume: Float
+        get() = _volume
+        set(value) {
+            _volume = value.coerceIn(0f, 1f)
+            applyVolume()
+            listeners.toList().forEach { it.onVolumeChanged(_volume) }
+        }
+
+    override var sleepFadeFactor: Float = 1f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            applyVolume()
+        }
+
+    override var crossfadeSuppressed: Boolean = false
+    override var albumTrackIds: Set<String> = emptySet()
+    override var skipSilenceEnabled: Boolean = false
+
+    // ---------------------------------------------------------------- listeners
+
+    override fun addListener(listener: MediaPlayerListener) {
+        listeners += listener
+    }
+
+    override fun removeListener(listener: MediaPlayerListener) {
+        listeners -= listener
+    }
+
+    override fun release() {
+        detachItemObserver()
+        timeObserver?.let {
+            player.removeTimeObserver(it)
+            timeObserver = null
+        }
+        player.pause()
+        player.replaceCurrentItemWithPlayerItem(null)
+        items = emptyList()
+        index = -1
+        listeners.clear()
+    }
+
+    // ---------------------------------------------------------------- internals
+
+    private fun load(
+        newIndex: Int,
+        positionMs: Long,
+        play: Boolean,
+        reason: Int,
+    ) {
+        val item = items.getOrNull(newIndex) ?: return
+        val uri = item.uri ?: item.mediaId
+        val nsUrl = NSURL.URLWithString(uri) ?: return
+        index = newIndex
+        stopped = false
+        reportedFailure = false
+        detachItemObserver()
+
+        val asset = AVURLAsset(uRL = nsUrl, options = null)
+        val newItem = AVPlayerItem(asset = asset)
+        playerItem = newItem
+        player.replaceCurrentItemWithPlayerItem(newItem)
+        attachItemObserver(newItem)
+
+        setState(PlayerConstants.STATE_BUFFERING)
+        notifyLoading(true)
+        if (positionMs > 0L) {
+            player.seekToTime(
+                CMTimeMakeWithSeconds(positionMs / 1000.0, 600),
+                toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
+                toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
+            )
+        }
+        _playWhenReady = play
+        if (play) {
+            player.play()
+            applyRate()
+        } else {
+            player.pause()
+        }
+        listeners.toList().forEach { it.onMediaItemTransition(item, reason) }
+        notifyTimeline()
+        Logger.d("AvPlayer", "load $newIndex ${item.mediaId} at ${positionMs}ms (play=$play)")
+    }
+
+    private fun attachItemObserver(item: AVPlayerItem) {
+        endObserver =
+            NSNotificationCenter.defaultCenter.addObserverForName(
+                name = AVPlayerItemDidPlayToEndTimeNotification,
+                `object` = item,
+                queue = NSOperationQueue.mainQueue,
+            ) {
+                if (playerItem === item) onEnded()
+            }
+    }
+
+    private fun detachItemObserver() {
+        endObserver?.let {
+            NSNotificationCenter.defaultCenter.removeObserver(it)
+            endObserver = null
+        }
+    }
+
+    private fun onEnded() {
+        if (repeatMode == PlayerConstants.REPEAT_MODE_ONE) {
+            player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
+            if (_playWhenReady) player.play()
+            return
+        }
+        val next =
+            when {
+                index + 1 < items.size -> index + 1
+                repeatMode == PlayerConstants.REPEAT_MODE_ALL && items.isNotEmpty() -> 0
+                else -> -1
+            }
+        if (next >= 0) {
+            load(next, 0L, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        } else {
+            setState(PlayerConstants.STATE_ENDED)
+            notifyIsPlaying(false)
+            notifyLoading(false)
+        }
+    }
+
+    private fun tick() {
+        val item = playerItem ?: return
+        if (stopped) return
+        if (item.status == AVPlayerItemStatusFailed) {
+            if (!reportedFailure) {
+                reportedFailure = true
+                setState(PlayerConstants.STATE_IDLE)
+                notifyIsPlaying(false)
+                notifyLoading(false)
+                val error = item.error
+                listeners.toList().forEach {
+                    it.onPlayerError(
+                        PlayerError(
+                            errorCode = (error?.code ?: 0L).toInt(),
+                            errorCodeName = "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+                            message = error?.localizedDescription,
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        val seconds = CMTimeGetSeconds(item.duration)
+        lastDuration = if (seconds.isFinite() && seconds > 0.0) (seconds * 1000).roundToLong() else 0L
+        lastBufferedPosition = bufferedEndMs(item)
+
+        val state =
+            when (item.status) {
+                AVPlayerItemStatusReadyToPlay -> PlayerConstants.STATE_READY
+                else -> PlayerConstants.STATE_BUFFERING
+            }
+        setState(state)
+        notifyIsPlaying(isPlaying)
+        notifyLoading(_playWhenReady && state == PlayerConstants.STATE_BUFFERING)
+    }
+
+    private fun bufferedEndMs(item: AVPlayerItem): Long {
+        val range = (item.loadedTimeRanges.lastOrNull() as? NSValue)?.CMTimeRangeValue ?: return currentPosition
+        val end = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
+        return if (end.isFinite() && end >= 0.0) (end * 1000).roundToLong() else currentPosition
+    }
+
+    private fun setState(state: Int) {
+        if (state == currentState) return
+        currentState = state
+        listeners.toList().forEach { it.onPlaybackStateChanged(state) }
+        if (state == PlayerConstants.STATE_ENDED) notifyIsPlaying(false)
+    }
+
+    private fun notifyIsPlaying(playing: Boolean) {
+        if (playing == lastIsPlaying) return
+        lastIsPlaying = playing
+        listeners.toList().forEach { it.onIsPlayingChanged(playing) }
+    }
+
+    private fun notifyLoading(loading: Boolean) {
+        if (loading == lastLoading) return
+        lastLoading = loading
+        listeners.toList().forEach { it.onIsLoadingChanged(loading) }
+    }
+
+    private fun notifyTimeline() {
+        listeners.toList().forEach { it.onTimelineChanged(items, "avplayer") }
+    }
+
+    private fun notifySeeked(positionMs: Long) {
+        listeners.toList().forEach { it.onSeeked(positionMs) }
+    }
+
+    private fun applyRate() {
+        val speed = _playbackParameters.speed.coerceIn(0.25f, 4f)
+        if (player.timeControlStatus == AVPlayerTimeControlStatusPlaying || _playWhenReady) {
+            player.rate = speed
+        }
+    }
+
+    private fun applyVolume() {
+        player.volume = (_volume * sleepFadeFactor).coerceIn(0f, 1f)
+    }
+
+    private companion object {
+        const val SEEK_STEP_MS = 10_000L
+        const val PREV_REWIND_MS = 3_000L
+    }
+}

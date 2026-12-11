@@ -1,0 +1,27 @@
+package com.simohypers.limusic.data.di.loader
+
+import com.simohypers.limusic.common.Config.SERVICE_SCOPE
+import com.simohypers.limusic.data.mediaservice.AvPlayerMediaPlayer
+import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerInterface
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.koin.core.context.loadKoinModules
+import org.koin.core.qualifier.named
+import org.koin.dsl.module
+
+actual fun loadMediaService() {
+    loadKoinModules(
+        module {
+            single<CoroutineScope>(
+                createdAtStart = true,
+                qualifier = named(SERVICE_SCOPE),
+            ) {
+                CoroutineScope(Dispatchers.Main + SupervisorJob())
+            }
+            single<MediaPlayerInterface>(createdAtStart = true) {
+                AvPlayerMediaPlayer()
+            }
+        },
+    )
+}

@@ -1,11 +1,11 @@
 name: iOS foundation
 
-# First gate of the iOS port: do the shared, platform-neutral modules compile for an Apple target?
+# First gate of the iOS port: do the shared modules compile for an Apple target?
 #
 # This is deliberately dispatch-only. The full iOS app (Compose Multiplatform target + Xcode shell)
 # does not exist yet, and a failing gate on every push would only add noise while the port is being
-# built. Run it by hand after touching commonMain, ktorExt, lastfm or listenTogether, or turn it
-# into a pull_request trigger once the iOS target of composeApp lands.
+# built. Run it by hand after touching a shared module, or turn it into a pull_request trigger
+# once the iOS target of composeApp lands.
 #
 # The compile task stops at klib generation: linking the framework needs the Xcode project that
 # Phase 2 adds. That is enough to catch JVM-only APIs and missing actuals.
@@ -60,7 +60,9 @@ jobs:
             :autoEqService:compileKotlinIosArm64 \
             :autoEqService:compileKotlinIosSimulatorArm64 \
             :discord:compileKotlinIosArm64 \
-            :discord:compileKotlinIosSimulatorArm64
+            :discord:compileKotlinIosSimulatorArm64 \
+            :data:compileKotlinIosArm64 \
+            :data:compileKotlinIosSimulatorArm64
 
       # Keep the phase-0 verdict visible even when the log scrolls.
       - name: Summary

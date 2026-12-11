@@ -29,6 +29,9 @@ kotlin {
         withHostTest {}
     }
 
+    iosArm64()
+    iosSimulatorArm64()
+
     room {
         schemaDirectory("$projectDir/schemas")
     }
@@ -90,6 +93,8 @@ kotlin {
 
 dependencies {
     add("kspAndroid", libs.room.compiler)
+    add("kspIosArm64", libs.room.compiler)
+    add("kspIosSimulatorArm64", libs.room.compiler)
 }
 
 tasks.withType<CompileArtProfileTask> {
