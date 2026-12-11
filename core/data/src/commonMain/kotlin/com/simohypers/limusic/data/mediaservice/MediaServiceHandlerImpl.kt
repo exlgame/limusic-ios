@@ -89,6 +89,7 @@ import com.simohypers.limusic.discord.discordAccessToken
 import com.simohypers.limusic.lastfm.ScrobbleTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob

@@ -23,6 +23,7 @@ import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.CMTimeRangeValue
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
+import platform.AVFoundation.automaticallyWaitsToMinimizeStalling
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
@@ -30,6 +31,7 @@ import platform.AVFoundation.error
 import platform.AVFoundation.loadedTimeRanges
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
+import platform.AVFoundation.preventsDisplaySleepDuringVideoPlayback
 import platform.AVFoundation.rate
 import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
@@ -89,6 +91,7 @@ internal class AvPlayerMediaPlayer : MediaPlayerInterface {
             player.addPeriodicTimeObserverForInterval(CMTimeMakeWithSeconds(0.5, 600), null) {
                 tick()
             }
+        IosPlayback.player = player
     }
 
     // ---------------------------------------------------------------- playback control
@@ -381,6 +384,7 @@ internal class AvPlayerMediaPlayer : MediaPlayerInterface {
         }
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
+        if (IosPlayback.player === player) IosPlayback.player = null
         items = emptyList()
         index = -1
         listeners.clear()
