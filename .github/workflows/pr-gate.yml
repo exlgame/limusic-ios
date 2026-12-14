@@ -1,29 +1,25 @@
-name: PR gate
+name: PR checklist
 
-# Points outside PRs at the rules in CONTRIBUTING.md instead of closing them on sight: a first-time
-# contributor gets a comment and a `needs-issue` (or `needs-scope`) label, and the label comes off
-# when the description is fixed. Only the "too many open PRs" case closes automatically.
-#
-# WHY pull_request_target: a fork's PR gets a read-only token under pull_request, and commenting
-# and labelling need write. This job never checks out or runs the PR's code, it only reads the PR
-# and its linked issues through the API, which is what makes pull_request_target safe here.
-#
-# pull_request_target runs the workflow file from the base branch, so a PR against `main` is gated
-# by main's copy of this file.
+# Advisory checks for outside PRs: does the description link an agreed issue, and does the author
+# already have two PRs open? It never fails the build, never checks out PR code and needs no write
+# permission, so it runs safely under `pull_request` for forks. GitHub's default policy on public
+# repositories blocks `pull_request_target` unless an explicit Actions policy allows it, and this
+# checklist does not need that exception.
 
 on:
-  pull_request_target:
-    types: [opened, edited]
+  pull_request:
+    types: [opened, edited, reopened]
 
 permissions:
-  pull-requests: write
-  issues: write
+  contents: read
+  issues: read
+  pull-requests: read
 
 jobs:
-  gate:
+  checklist:
     if: >-
+      github.event.pull_request.user.type != 'Bot' &&
       !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
-      && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@v7
@@ -36,9 +32,7 @@ jobs:
             const { owner, repo } = context.repo;
             const author = pr.user.login;
 
-            // Labels as plain names, whichever shape the API returned.
             const labelNames = (list) => (list || []).map(l => typeof l === 'string' ? l : l.name);
-            const labels = labelNames(pr.labels);
 
             // Issues named in the description, as #123 or a full issue URL.
             const nums = new Set();
@@ -55,56 +49,38 @@ jobs:
             }
             const hasIssue = accepted || triaged;
             const lines = (pr.additions || 0) + (pr.deletions || 0);
-            const tooBig = lines > MAX_LINES && !accepted;
 
-            // An edited description can fix the one thing the gate asked for.
-            if (context.payload.action === 'edited') {
-              if (hasIssue && !tooBig) {
-                for (const label of ['needs-issue', 'needs-scope']) {
-                  if (!labels.includes(label)) continue;
-                  await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: label });
-                }
-                if (labels.includes('needs-issue') || labels.includes('needs-scope')) {
-                  await github.rest.issues.createComment({
-                    owner, repo, issue_number: pr.number,
-                    body: `Thanks, the description now links an agreed issue. A maintainer will review it. The rules are in [CONTRIBUTING.md](${CONTRIBUTING}).`,
-                  });
-                }
-              }
-              return;
+            const notes = [];
+            if (!hasIssue) {
+              notes.push(
+                `This PR does not link an issue yet. Open one (bug form or feature request) and add ` +
+                  `\`Closes #123\` to the description. A small fix can also reference a bug with a ` +
+                  `priority (\`p0\`, \`p1\` or \`p2\`); a change over ${MAX_LINES} lines needs \`accepted\`. ` +
+                  `Rules: ${CONTRIBUTING}`,
+              );
+            } else if (lines > MAX_LINES && !accepted) {
+              notes.push(
+                `This PR changes ${lines} lines. A change this size needs its issue labelled ` +
+                  `\`accepted\` first, so the scope is agreed before review. Rules: ${CONTRIBUTING}`,
+              );
             }
 
-            // Spam guard: one person may keep two PRs open at a time.
             const all = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
             const others = all.filter(p => p.user.login === author && p.number !== pr.number).length;
             if (others >= MAX_OPEN) {
-              const msg = [
-                `Thanks for the PR. It was closed automatically because you already have ${others} other PRs open here.`,
-                'Please wait until those are reviewed before opening another one. The rules are in ' +
-                  `[CONTRIBUTING.md](${CONTRIBUTING}).`,
-                'Thanks for understanding.',
-              ].join('\n\n');
-              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: msg });
-              await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
-              return;
+              notes.push(
+                `You already have ${others} other PRs open here. Please wait until one is reviewed ` +
+                  `before opening another one; a maintainer may close this PR. Rules: ${CONTRIBUTING}`,
+              );
             }
 
-            let label = null, reason = null;
-            if (!hasIssue) {
-              label = 'needs-issue';
-              reason = "it doesn't link an issue yet.";
-            } else if (tooBig) {
-              label = 'needs-scope';
-              reason = `it changes ${lines} lines. A change this size needs its issue labelled \`accepted\` first, so we can agree on the scope before you build it.`;
+            for (const note of notes) core.warning(note, { title: 'PR checklist' });
+            if (notes.length > 0) {
+              await core.summary
+                .addHeading('PR checklist', 3)
+                .addRaw('This check never fails the build. A maintainer reads it before review.')
+                .addList(notes)
+                .write();
+            } else {
+              core.notice('PR checklist: linked issue and open-PR limit look fine.');
             }
-            if (!label || labels.includes(label)) return;
-
-            const msg = [
-              `Thanks for the PR. It stays open, but a maintainer will wait to review it because ${reason}`,
-              hasIssue
-                ? `Link the issue in the description (for example \`Closes #123\`). A bug with a priority (\`p0\`, \`p1\` or \`p2\`) is enough for small changes; a bigger one needs \`accepted\`. The label comes off by itself when the description is updated. The rules are in [CONTRIBUTING.md](${CONTRIBUTING}).`
-                : `Open an issue first — bugs through the form, ideas through the feature request form — and link it in the description (for example \`Closes #123\`). The label comes off by itself when the description is updated. The rules are in [CONTRIBUTING.md](${CONTRIBUTING}).`,
-              'Nothing else is needed from you right now.',
-            ].join('\n\n');
-            await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [label] });
-            await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: msg });

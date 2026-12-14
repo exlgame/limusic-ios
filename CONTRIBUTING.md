@@ -34,8 +34,9 @@ uphold it.
   A small fix (a typo, a one-line bug) can go straight to a PR, but linking an issue always
   helps.
 - **Every PR should refer to an issue.** Put `Closes #123` in the description. If there is no
-  issue yet, open one first, or the PR gate will ask you to add it. A PR that redesigns a screen
-  or changes behaviour without an agreed issue will usually wait for that discussion first.
+  issue yet, open one first; the PR checklist title warns instead of closing, so you can fix the
+  description and carry on. A PR that redesigns a screen or changes behaviour without an agreed
+  issue will usually wait for that discussion first.
 - **One change per PR.** Unrelated changes in one PR cannot be reviewed or merged separately.
 - **Two open PRs at a time.** Wait until one of yours is reviewed before opening another.
 - **Silence for a few days is normal, not a no.** This is a volunteer project; a gentle ping after
@@ -50,7 +51,6 @@ uphold it.
 | `accepted` | A maintainer agreed on the scope; PRs can start |
 | `p0` / `p1` / `p2` | Bug priority: breaking, annoying, minor |
 | `needs-info` | Waiting on the reporter; closes after three weeks without a reply |
-| `needs-issue` | A PR waiting for its issue link; add `Closes #N` to the description |
 | `good first issue` | Scoped so a newcomer can pick it up |
 | `help wanted` | Open for anyone, maintainer not working on it right now |
 | `ci:smoke` | Added by a maintainer to run the iOS Simulator smoke test on a PR |
