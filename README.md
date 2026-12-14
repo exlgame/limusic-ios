@@ -123,8 +123,8 @@ still being solved; the app code is the same.
       backup rows this build hides
 
 **v0.1.2 — an update you can actually see**
-- [x] When a newer release exists, the app says so on open and offers the IPA's download page
-      (Settings → About → Check for updates works on iOS now too)
+- [ ] When a newer release exists, the app says so on open and offers the IPA's download page
+      (Settings → About → Check for updates works on iOS too)
 
 **v0.2 — polish and the missing conveniences**
 - [ ] Download tracks for offline playback, using the same cache the queue already uses
