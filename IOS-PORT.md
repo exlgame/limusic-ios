@@ -20,11 +20,11 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | `composeApp` en `commonMain` + 75 `actual` iOS | fait, compile |
 | Coquille `iosApp/` (XcodeGen) qui héberge `ComposeUIViewController` | faite |
 | Icône iOS 1024 px depuis `app_icon.png` | faite |
-| Workflow `ios-ipa` (framework + `xcodebuild` + zip `Payload`) | vert : IPA `arm64` de 43 Mo |
+| Workflow `ios-ipa` (framework + `xcodebuild` + zip `Payload`) | vert : IPA `arm64` de 31 Mo (Release) |
 | IPA non signée à sideloader | produite par la CI (`dist/Limusic-unsigned.ipa`) |
 | Écran verrouillé : `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`, interruptions, route | fait, validé sur l'iPhone |
-| Updater, `AppVisible` et polling | corrigés (l'updater ne parle plus à GitHub sur iOS) |
-| Version publiée | `v0.1.0` (GitHub Releases) |
+| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.1.2) |
+| Version publiée | `v0.1.1` (GitHub Releases, build Release) |
 | Cohérence iOS : version lue depuis l'Info.plist, notes de version du dépôt iOS, capacités | fait |
 | Deep links `limusic://` (`CFBundleURLTypes` + `onOpenURL`) | fait |
 | Pré-résolution des deux pistes suivantes | fait |
@@ -258,7 +258,7 @@ zip -r Limusic-unsigned.ipa Payload
 ```
 
 Lancer « iOS IPA » depuis l'onglet Actions, puis télécharger l'artefact
-`Limusic-unsigned-ipa` (~43 Mo).
+`Limusic-unsigned-ipa-Release` (~31 Mo) ou `Limusic-unsigned-ipa-Debug` selon la configuration.
 
 > **Pourquoi la v0.1.0 était en Debug, et la v0.1.1 en Release ?** Le link release de
 > Kotlin/Native (LTO complet sur toute l'app Compose) était le vrai obstacle mémoire : 4 Go puis
