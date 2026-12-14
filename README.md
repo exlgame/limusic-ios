@@ -119,12 +119,17 @@ IPA) and a little slower; a stripped Release build is the first item of v0.2 on 
 - [x] Playback and Data summaries no longer advertise the equalizer, crossfade, downloads or
       backup rows this build hides
 
+**v0.1.2 — an update you can actually see**
+- [x] When a newer release exists, the app says so on open and offers the IPA's download page
+      (Settings → About → Check for updates works on iOS now too)
+
 **v0.2 — polish and the missing conveniences**
 - [ ] Release-mode build with symbol stripping (today's IPA is a Debug framework: bigger and
       slower than it should be, because the Kotlin/Native whole-program link overflows the
       runner's memory)
 - [ ] Download tracks for offline playback, using the same cache the queue already uses
-- [ ] `OSLog` diagnostics, crash reports and a smoke test in CI (launch the app in the simulator)
+- [x] A smoke test in CI that launches the app in the Simulator and checks it composed
+- [ ] `OSLog` diagnostics and crash reports
 
 **v0.3 — native features**
 - [ ] Equalizer, crossfade and loudness normalization through `AVAudioEngine`
@@ -135,6 +140,25 @@ IPA) and a little slower; a stripped Release build is the first item of v0.2 on 
 **Later**
 - [ ] App Store distribution, TestFlight, iPad layout review
 - [ ] BotGuard PO tokens in `WKWebView` and HLS live streams (both currently return nothing)
+
+---
+
+## Community
+
+Limusic for iOS is meant to grow with the people using it, not stay a one-person project.
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to build, test, and open a pull request; the house rules
+  for this port.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the module map and one song's trip from the queue
+  to the lock screen.
+- [Good first issues](https://github.com/exlgame/limusic-ios/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+  and [help wanted](https://github.com/exlgame/limusic-ios/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+  are the easiest ways in.
+- [Code of Conduct](CODE_OF_CONDUCT.md) and the [security policy](SECURITY.md).
+- Bug reports and ideas go through the issue forms; [Discord](https://discord.gg/jWWydPV3FF) is
+  for questions and music talk.
+- No Mac? Open a PR and ask for the `ci:smoke` label: the Simulator build and the startup logs run
+  on GitHub Actions, so you can contribute from Linux or Windows.
 
 ---
 
