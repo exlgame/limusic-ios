@@ -10,6 +10,11 @@ name: iOS simulator smoke test
 
 on:
   workflow_dispatch:
+  # A pull request gets the simulator run when a maintainer adds the `ci:smoke` label: it costs a
+  # macOS runner and is not wanted on every docs-only PR. The label stays, so later pushes to the
+  # same PR re-run it.
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
@@ -20,6 +25,9 @@ concurrency:
 
 jobs:
   smoke:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'ci:smoke')
     # Apple Silicon: the project declares iosArm64 and iosSimulatorArm64, no iosX64 slice, so an
     # Intel runner cannot run the simulator build.
     runs-on: macos-15
@@ -66,12 +74,6 @@ jobs:
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build \
-            -arch arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=YES \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="-" \
-            DEVELOPMENT_TEAM="" \
             build
 
       - name: Launch the app and wait for first composition
