@@ -56,8 +56,15 @@ internal object IosDownloads {
         }
     }
 
-    fun delete(videoId: String) {
-        listOf("$directory/$videoId.$EXTENSION", partPath(videoId)).forEach { path ->
+    fun delete(
+        videoId: String,
+        includePartial: Boolean = true,
+    ) {
+        val paths = buildList {
+            add("$directory/$videoId.$EXTENSION")
+            if (includePartial) add(partPath(videoId))
+        }
+        paths.forEach { path ->
             runCatching { FileSystem.SYSTEM.delete(path.toPath(), mustExist = false) }
         }
     }

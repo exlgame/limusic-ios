@@ -64,6 +64,12 @@ internal class IosDownloadHandler(
     @Volatile private var paused = false
     @Volatile private var active = false
 
+    /** [pending]`s size, readable without the lock; the queue counts it on every publish. */
+    @Volatile private var queued = 0
+
+    /** The track the worker is writing right now, so a removal leaves its open `.part` to the worker. */
+    @Volatile private var activeId: String? = null
+
     /** Tracks removed while a download was running; the worker checks this before writing state. */
     private val cancelled = mutableSetOf<String>()
 
@@ -100,6 +106,7 @@ internal class IosDownloadHandler(
             mutex.withLock {
                 wanted.forEach { cancelled.remove(it.videoId) }
                 pending.addAll(wanted)
+                queued = pending.size
                 if (worker == null) worker = scope.launch { runQueue() }
             }
             publishQueue()
@@ -112,9 +119,10 @@ internal class IosDownloadHandler(
             mutex.withLock {
                 cancelled += videoId
                 pending.removeAll { it.videoId == videoId }
+                queued = pending.size
                 publishQueue()
             }
-            IosDownloads.delete(videoId)
+            IosDownloads.delete(videoId, includePartial = activeId != videoId)
             songRepository.updateDownloadState(videoId, DownloadState.STATE_NOT_DOWNLOADED)
         }
     }
@@ -127,10 +135,11 @@ internal class IosDownloadHandler(
         mutex.withLock {
             released.forEach { cancelled += it }
             pending.removeAll { it.videoId in released }
+            queued = pending.size
             publishQueue()
         }
         released.forEach {
-            IosDownloads.delete(it)
+            IosDownloads.delete(it, includePartial = activeId != it)
             songRepository.updateDownloadState(it, DownloadState.STATE_NOT_DOWNLOADED)
         }
     }
@@ -139,6 +148,7 @@ internal class IosDownloadHandler(
         scope.launch {
             mutex.withLock {
                 pending.clear()
+                queued = 0
                 cancelled.clear()
                 worker?.cancel()
                 worker = null
@@ -180,6 +190,7 @@ internal class IosDownloadHandler(
                         return@withLock null
                     }
                     val next = pending.removeFirstOrNull()
+                    queued = pending.size
                     if (next == null) worker = null
                     next
                 } ?: return
@@ -192,6 +203,7 @@ internal class IosDownloadHandler(
         val wasCancelled = mutex.withLock { cancelled.remove(videoId) }
         if (wasCancelled) return
 
+        activeId = videoId
         active = true
         publishQueue()
         songRepository.updateDownloadState(videoId, DownloadState.STATE_DOWNLOADING)
@@ -255,6 +267,7 @@ internal class IosDownloadHandler(
             _queue.update { it.copy(failed = it.failed + 1, progress = 0f) }
             Logger.e("Download", "failed for $videoId: ${t.message}")
         } finally {
+            activeId = null
             active = false
             publishQueue()
         }
@@ -263,7 +276,7 @@ internal class IosDownloadHandler(
     private fun publishQueue() {
         _queue.update {
             it.copy(
-                remaining = pending.size + if (active) 1 else 0,
+                remaining = queued + if (active) 1 else 0,
                 paused = paused,
             )
         }
