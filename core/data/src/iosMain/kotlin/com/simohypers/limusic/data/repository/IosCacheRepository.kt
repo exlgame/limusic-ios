@@ -4,6 +4,7 @@ import com.simohypers.limusic.common.Config
 import com.simohypers.limusic.data.download.IosDownloads
 import com.simohypers.limusic.domain.repository.CacheRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
 
 /**
