@@ -12,6 +12,9 @@ import platform.AVFoundation.AVPlayerItem
  * The DSP and the `MTAudioProcessingTap` live in Objective-C because they run on the audio thread
  * and cannot touch Kotlin or allocate. This interface is the whole contract: hand it an item and a
  * curve, and it either attaches the filter or reports why it could not.
+ *
+ * Public because the renderer is implemented in Swift, in the app target, and registered from the
+ * `composeApp` iOS source set: `internal` in this module would put it out of reach of both.
  */
 interface IosEqualizerRenderer {
     fun apply(
