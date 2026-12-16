@@ -5,6 +5,9 @@ import com.simohypers.limusic.common.OFFLINE_FREE_RESERVE
 import com.simohypers.limusic.common.canReserveOffline
 import com.simohypers.limusic.common.isCompleteTransfer
 import com.simohypers.limusic.common.isSafeOfflineId
+import com.simohypers.limusic.common.parseContentRange
+import com.simohypers.limusic.common.totalFromContentRange
+import com.simohypers.limusic.common.withoutRangeParam
 import com.simohypers.limusic.data.download.IosDownloads
 import com.simohypers.limusic.domain.data.entities.DownloadState
 import com.simohypers.limusic.domain.data.entities.SongEntity
@@ -21,7 +24,6 @@ import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
-import io.ktor.http.isSuccess
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -237,59 +239,165 @@ internal class IosDownloadHandler(
                 throw IllegalStateException(PlaybackRefusals.reasonFor(videoId) ?: "no stream")
             }
             // getStream pins its URL to one byte window for ExoPlayer (`&range=0-<size>`, 10 MB when
-            // the response carried no length). One GET has to read the whole track, so drop it.
-            val downloadUrl = url.substringBefore("&range=")
+            // the response carried no length). Drop that parameter and ask for bounded ranges
+            // instead: googlevideo throttles an unbounded GET (or `&range=0-<length>`) to roughly
+            // real time, while a bounded 4 MiB range comes back at full speed. The same fix lives
+            // on Android in ChunkedDataSource.
+            val downloadUrl = withoutRangeParam(url)
             val part = IosDownloads.partPath(videoId).toPath()
             var received = 0L
+            var total = 0L
             var digest = ""
             // Both numbers are read before writing: the library ceiling and the free-space
             // reserve have to be decided on, not discovered when the disk fills.
             val used = IosDownloads.totalBytes()
             val free = IosDownloads.freeBytes()
             if (free < OFFLINE_FREE_RESERVE) throw IllegalStateException("storage: less than the reserve is free")
-            http
-                .prepareGet(downloadUrl) {
-                    header(HttpHeaders.UserAgent, DOWNLOAD_USER_AGENT)
-                    header(HttpHeaders.Accept, "*/*")
-                }.execute { response ->
-                    if (!response.status.isSuccess()) {
-                        throw IllegalStateException("HTTP ${response.status.value}")
+            // Hashing as the bytes go past costs nothing and is what the receipt records; one
+            // sink stays open across every range so the hash covers the whole file in order.
+            val hashing = HashingSink.sha256(FileSystem.SYSTEM.sink(part))
+            val sink = hashing.buffer()
+            try {
+                var position = 0L
+                var done = false
+                while (!done) {
+                    if (total > 0L && position >= total) {
+                        done = true
+                        break
                     }
-                    val total = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
-                    // A server that declares the size is held to it; a chunked response has no
-                    // size to reserve against, so the per-track cap is enforced while streaming.
-                    if (total > 0L && !canReserveOffline(total, used, free)) {
-                        throw IllegalStateException("storage: $total bytes does not fit")
-                    }
-                    val channel = response.bodyAsChannel()
-                    // Hashing as the bytes go past costs nothing and is what the receipt records.
-                    val hashing = HashingSink.sha256(FileSystem.SYSTEM.sink(part))
-                    val sink = hashing.buffer()
-                    try {
-                        while (!channel.isClosedForRead) {
-                            val packet = channel.readRemaining(DOWNLOAD_BUFFER_BYTES)
-                            while (!packet.exhausted()) {
-                                val bytes = packet.readByteArray()
-                                received += bytes.size
-                                if (total > 0L) {
-                                    if (received > total) throw IllegalStateException("stream longer than declared")
-                                    _queue.update { it.copy(progress = (received.toFloat() / total).coerceIn(0f, 1f)) }
-                                } else if (received > OFFLINE_FILE_LIMIT) {
-                                    throw IllegalStateException("stream exceeds the per-track limit")
+                    val requestedEnd = position + DOWNLOAD_CHUNK_BYTES - 1L
+                    val requestEnd = if (total > 0L) minOf(requestedEnd, total - 1L) else requestedEnd
+                    http
+                        .prepareGet(downloadUrl) {
+                            header(HttpHeaders.UserAgent, DOWNLOAD_USER_AGENT)
+                            header(HttpHeaders.Accept, "*/*")
+                            header(HEADER_RANGE, "bytes=$position-$requestEnd")
+                        }.execute { response ->
+                            when (response.status.value) {
+                                200 -> {
+                                    // The server ignored Range and sent the whole file. Only safe
+                                    // as the first response; anything later would duplicate bytes.
+                                    if (position > 0L) {
+                                        throw IllegalStateException("server ignored range at $position")
+                                    }
+                                    val declared = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
+                                    if (declared > 0L && !canReserveOffline(declared, used, free)) {
+                                        throw IllegalStateException("storage: $declared bytes does not fit")
+                                    }
+                                    val channel = response.bodyAsChannel()
+                                    var bodyBytes = 0L
+                                    while (!channel.isClosedForRead) {
+                                        val packet = channel.readRemaining(DOWNLOAD_BUFFER_BYTES)
+                                        while (!packet.exhausted()) {
+                                            val bytes = packet.readByteArray()
+                                            bodyBytes += bytes.size
+                                            received += bytes.size
+                                            if (declared > 0L && received > declared) {
+                                                throw IllegalStateException("stream longer than declared")
+                                            } else if (declared <= 0L && received > OFFLINE_FILE_LIMIT) {
+                                                throw IllegalStateException("stream exceeds the per-track limit")
+                                            }
+                                            sink.write(bytes)
+                                            if (declared > 0L) {
+                                                _queue.update { it.copy(progress = (received.toFloat() / declared).coerceIn(0f, 1f)) }
+                                            }
+                                        }
+                                    }
+                                    if (declared > 0L) {
+                                        if (!isCompleteTransfer(declared, bodyBytes)) {
+                                            throw IllegalStateException("truncated: $bodyBytes of $declared bytes")
+                                        }
+                                        total = declared
+                                    } else {
+                                        total = received
+                                    }
+                                    done = true
                                 }
-                                sink.write(bytes)
+                                206 -> {
+                                    val range =
+                                        parseContentRange(response.headers[HEADER_CONTENT_RANGE])
+                                            ?: throw IllegalStateException("invalid Content-Range")
+                                    if (range.first != position) {
+                                        throw IllegalStateException("range starts at ${range.first}, expected $position")
+                                    }
+                                    val rangeTotal = range.total
+                                    if (rangeTotal != null) {
+                                        if (total == 0L) {
+                                            if (!canReserveOffline(rangeTotal, used, free)) {
+                                                throw IllegalStateException("storage: $rangeTotal bytes does not fit")
+                                            }
+                                            total = rangeTotal
+                                        } else if (rangeTotal != total) {
+                                            throw IllegalStateException("total changed from $total to $rangeTotal")
+                                        }
+                                    }
+                                    if (range.last > requestEnd) {
+                                        throw IllegalStateException("range ends at ${range.last}, past requested $requestEnd")
+                                    }
+                                    val chunkBytes = range.last - range.first + 1L
+                                    if (chunkBytes <= 0L || chunkBytes > DOWNLOAD_CHUNK_BYTES) {
+                                        throw IllegalStateException("invalid range length $chunkBytes")
+                                    }
+                                    val channel = response.bodyAsChannel()
+                                    var chunkRead = 0L
+                                    while (!channel.isClosedForRead) {
+                                        val packet = channel.readRemaining(DOWNLOAD_BUFFER_BYTES)
+                                        while (!packet.exhausted()) {
+                                            val bytes = packet.readByteArray()
+                                            if (chunkRead + bytes.size > chunkBytes) {
+                                                throw IllegalStateException("range longer than declared")
+                                            }
+                                            chunkRead += bytes.size
+                                            received += bytes.size
+                                            if (received > OFFLINE_FILE_LIMIT) {
+                                                throw IllegalStateException("stream exceeds the per-track limit")
+                                            }
+                                            if (total > 0L && received > total) {
+                                                throw IllegalStateException("stream longer than declared")
+                                            }
+                                            sink.write(bytes)
+                                            if (total > 0L) {
+                                                _queue.update { it.copy(progress = (received.toFloat() / total).coerceIn(0f, 1f)) }
+                                            }
+                                        }
+                                    }
+                                    if (chunkRead != chunkBytes) {
+                                        throw IllegalStateException("range truncated: $chunkRead of $chunkBytes bytes")
+                                    }
+                                    position = range.last + 1L
+                                    if (total > 0L && position >= total) done = true
+                                }
+                                416 -> {
+                                    // Requesting past the end is how an unknown total finally
+                                    // reveals itself: `Content-Range: bytes */<total>`.
+                                    val headerTotal = totalFromContentRange(response.headers[HEADER_CONTENT_RANGE])
+                                    if (headerTotal != null) {
+                                        if (total == 0L) {
+                                            if (!canReserveOffline(headerTotal, used, free)) {
+                                                throw IllegalStateException("storage: $headerTotal bytes does not fit")
+                                            }
+                                            total = headerTotal
+                                        }
+                                        if (position == headerTotal) done = true else throw IllegalStateException("HTTP 416 at $position of $headerTotal")
+                                    } else if (total > 0L && position == total) {
+                                        done = true
+                                    } else {
+                                        throw IllegalStateException("HTTP 416 at $position")
+                                    }
+                                }
+                                else -> throw IllegalStateException("HTTP ${response.status.value}")
                             }
                         }
-                        sink.flush()
-                    } finally {
-                        sink.close()
-                    }
-                    digest = hashing.hash.hex()
-                    // A body that ends cleanly but early looks exactly like a finished download.
-                    if (total > 0L && !isCompleteTransfer(total, received)) {
-                        throw IllegalStateException("truncated: $received of $total bytes")
-                    }
                 }
+                sink.flush()
+            } finally {
+                sink.close()
+            }
+            digest = hashing.hash.hex()
+            // A body that ends cleanly but early looks exactly like a finished download.
+            if (total <= 0L || !isCompleteTransfer(total, received)) {
+                throw IllegalStateException("truncated: $received of $total bytes")
+            }
             if (received <= 0L) throw IllegalStateException("empty stream")
 
             IosDownloads.finish(videoId, received, digest)
@@ -329,6 +437,9 @@ internal class IosDownloadHandler(
 
     private companion object {
         const val DOWNLOAD_BUFFER_BYTES = 64L * 1024L
+        const val DOWNLOAD_CHUNK_BYTES = 4L * 1024L * 1024L
+        const val HEADER_RANGE = "Range"
+        const val HEADER_CONTENT_RANGE = "Content-Range"
         const val DOWNLOAD_USER_AGENT =
             "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) " +
                 "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
