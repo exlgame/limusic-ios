@@ -3,6 +3,7 @@ package com.simohypers.limusic.common
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OfflineDownloadsTest {
@@ -62,5 +63,42 @@ class OfflineDownloadsTest {
         assertEquals(512 * mb, OFFLINE_FILE_LIMIT)
         assertEquals(512 * mb, OFFLINE_FREE_RESERVE)
         assertTrue(OFFLINE_FILE_LIMIT < OFFLINE_STORE_LIMIT)
+    }
+
+    @Test
+    fun theRangeQueryParamIsDroppedWithoutTouchingTheSignature() {
+        assertEquals(
+            "https://rr1.googlevideo.com/videoplayback?expire=1&sig=AB%3D%3D&cpn=x",
+            withoutRangeParam("https://rr1.googlevideo.com/videoplayback?expire=1&sig=AB%3D%3D&cpn=x&range=0-7654321"),
+        )
+        assertEquals("https://h/v?a=1&b=2", withoutRangeParam("https://h/v?a=1&range=0-99&b=2"))
+        assertEquals("https://h/v?b=2", withoutRangeParam("https://h/v?range=0-99&b=2"))
+        assertEquals("https://h/v?a=1", withoutRangeParam("https://h/v?a=1"))
+    }
+
+    @Test
+    fun contentRangeIsParsedAndMalformedHeadersAreRefused() {
+        assertEquals(
+            OfflineContentRange(first = 0, last = 4_194_303, total = 7_654_321),
+            parseContentRange("bytes 0-4194303/7654321"),
+        )
+        assertEquals(
+            OfflineContentRange(first = 4_194_304, last = 4_194_304, total = null),
+            parseContentRange("bytes 4194304-4194304/*"),
+        )
+        assertNull(parseContentRange(null))
+        assertNull(parseContentRange("bytes 0-4194303/*/x"))
+        assertNull(parseContentRange("items 0-1/2"))
+        assertNull(parseContentRange("bytes 5-4/10"))
+        assertNull(parseContentRange("bytes 0-4/4"))
+        assertNull(parseContentRange("bytes -1-4/10"))
+        assertNull(parseContentRange("bytes 0-4/abc"))
+    }
+
+    @Test
+    fun totalFromContentRangeReadsOnlyTheLength() {
+        assertEquals(7_654_321L, totalFromContentRange("bytes 0-4194303/7654321"))
+        assertNull(totalFromContentRange("bytes 0-4194303/*"))
+        assertNull(totalFromContentRange(null))
     }
 }
