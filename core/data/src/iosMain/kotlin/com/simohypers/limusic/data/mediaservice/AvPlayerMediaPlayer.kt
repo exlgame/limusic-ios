@@ -687,21 +687,23 @@ internal class AvPlayerMediaPlayer(
             return ResolvedStream(raw, 0L)
         }
 
-        val isVideo = raw.startsWith(MERGING_DATA_TYPE.VIDEO)
+        // Queue ids mirrored from Android's Cast/media session carry a "Video" prefix for
+        // video-only streams. This player is audio-only (downloads are audio-only too), so the
+        // prefix is stripped and the same track is resolved as audio rather than as a video
+        // stream with no sound. It also lets a downloaded mix play offline whatever its prefix.
         val videoId = raw.removePrefix(MERGING_DATA_TYPE.VIDEO)
-        val cacheKey = if (isVideo) "${MERGING_DATA_TYPE.VIDEO}$videoId" else videoId
-        val cached = streamRepository.getNewFormat(cacheKey).firstOrNull()
+        val cached = streamRepository.getNewFormat(videoId).firstOrNull()
 
         // A downloaded track never touches the network, even when its format row has expired.
-        if (!isVideo) {
-            val local = IosDownloads.fileFor(videoId)
-            if (local != null) {
-                Logger.i("AvPlayer", "local file for $videoId")
-                return ResolvedStream(local, cached?.durationMs() ?: 0L)
-            }
+        // Long mixes used to land here with the prefix and skip this check, then wait on a
+        // network resolve for minutes or fail offline.
+        val local = IosDownloads.fileFor(videoId)
+        if (local != null) {
+            Logger.i("AvPlayer", "local file for $videoId")
+            return ResolvedStream(local, cached?.durationMs() ?: 0L)
         }
 
-        val cachedUrl = if (isVideo) cached?.videoUrl else cached?.audioUrl
+        val cachedUrl = cached?.audioUrl
         if (cached != null && cachedUrl != null && cached.expiredTime > now()) {
             Logger.d("AvPlayer", "cached stream for $videoId (itag ${cached.itag})")
             return ResolvedStream(cachedUrl, cached.durationMs())
@@ -709,7 +711,7 @@ internal class AvPlayerMediaPlayer(
 
         val fresh =
             streamRepository
-                .getStream(dataStoreManager, videoId, isDownloading = false, isVideo = isVideo)
+                .getStream(dataStoreManager, videoId, isDownloading = false, isVideo = false)
                 .filterNotNull()
                 .lastOrNull()
         if (fresh == null) {
@@ -719,7 +721,7 @@ internal class AvPlayerMediaPlayer(
         // getStream writes the format row (length included) before it emits the URL, so a fresh
         // row holds the catalog length for the stream we just got. A live stream writes none, and
         // a row left by an earlier play is expired: neither may cap anything.
-        val row = streamRepository.getNewFormat(cacheKey).firstOrNull()?.takeIf { it.expiredTime > now() }
+        val row = streamRepository.getNewFormat(videoId).firstOrNull()?.takeIf { it.expiredTime > now() }
         return ResolvedStream(withoutRange(fresh), row?.durationMs() ?: 0L)
     }
 
@@ -742,14 +744,15 @@ internal class AvPlayerMediaPlayer(
     private fun withoutRange(url: String): String = url.substringBefore("&range=")
 
     /**
-     * The row [resolveUri] caches a stream under: the id itself, video prefix included. Null for
-     * entries that already carry their own URL (`http(s)://`, `file://`), which have no row to
-     * invalidate and whose string must never be fed to the stream failure tracker.
+     * The row [resolveUri] caches a stream under: the audio id with any Android "Video" prefix
+     * stripped, matching the row [resolveUri] writes. Null for entries that already carry their
+     * own URL (`http(s)://`, `file://`), which have no row to invalidate and whose string must
+     * never be fed to the stream failure tracker.
      */
     private fun formatCacheKey(item: GenericMediaItem?): String? {
         val raw = item?.uri?.takeIf { it.isNotBlank() } ?: item?.mediaId ?: return null
         if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("file://")) return null
-        return raw
+        return raw.removePrefix(MERGING_DATA_TYPE.VIDEO)
     }
 
     private fun playResolved(
