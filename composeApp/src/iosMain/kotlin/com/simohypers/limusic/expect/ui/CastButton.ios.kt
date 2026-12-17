@@ -1,31 +1,26 @@
-@file:OptIn(
-    kotlinx.cinterop.ExperimentalForeignApi::class,
-    androidx.compose.ui.ExperimentalComposeUiApi::class,
-)
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package com.simohypers.limusic.expect.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.viewinterop.UIKitInteropProperties
-import androidx.compose.ui.viewinterop.UIKitView
+import androidx.compose.ui.unit.dp
 import com.simohypers.limusic.logger.Logger
-import kotlinx.cinterop.readValue
+import com.simohypers.limusic.ui.icon.AirPlay
+import com.simohypers.limusic.ui.icon.LimusicIcons
 import platform.AVKit.AVRoutePickerView
 import platform.AVKit.AVRoutePickerViewDelegateProtocol
 import platform.CoreGraphics.CGRectMake
-import platform.CoreGraphics.CGRectZero
 import platform.UIKit.UIApplication
 import platform.UIKit.UIButton
 import platform.UIKit.UIColor
@@ -43,63 +38,35 @@ import platform.darwin.NSObject
  * The picker is present even with no receiver in range: discovery is the system's job, and the
  * popover lists routes as they appear.
  *
- * The visible glyph is rendered natively, but the tap is handled by Compose and opens a picker
- * parked in the key window. UIKit interop views inside a ModalBottomSheet did not receive taps on
- * device, while a picker added to the window presents from the window's root controller as AVKit
- * expects. Earlier route-picker exploration lives in the `extremofr4n/limusic-ios` fork.
+ * The glyph is a Compose icon inside the sheet's row, consistent with the app's other output rows,
+ * and the tap opens a picker parked in the key window. A native UIKitView inside a
+ * ModalBottomSheet either swallowed taps or vanished behind the sheet's own layer on device, while
+ * a picker added to the window presents from the window's root controller as AVKit expects.
+ * Earlier route-picker exploration lives in the `extremofr4n/limusic-ios` fork.
  */
 @Composable
 actual fun PlatformCastButton(
     modifier: Modifier,
     tint: Color,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier =
             modifier
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = { showSystemRoutePicker() },
-                ).semantics { contentDescription = "AirPlay" },
+                .clickable(role = Role.Button, onClick = { showSystemRoutePicker() })
+                .semantics { contentDescription = "AirPlay" },
         contentAlignment = Alignment.Center,
     ) {
-        UIKitView(
-            factory = { createAudioRoutePicker(tint) },
-            modifier = Modifier.fillMaxSize(),
-            update = { it.tintColor = tint.routePickerColor() },
-            // The native view is the glyph only. Touch belongs to the surrounding Compose button,
-            // so no UIKit interop hit test is involved when the row sits in a sheet.
-            properties =
-                UIKitInteropProperties(
-                    interactionMode = null,
-                    isNativeAccessibilityEnabled = false,
-                ),
+        Icon(
+            imageVector = LimusicIcons.AirPlay,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
         )
     }
 }
 
 /** True wherever the system picker can be presented, whether or not a route is in range. */
 actual fun isPlatformCastAvailable(): Boolean = true
-
-internal fun createAudioRoutePicker(tint: Color): AVRoutePickerView =
-    AVRoutePickerView(frame = CGRectZero.readValue()).apply {
-        prioritizesVideoDevices = false
-        backgroundColor = UIColor.clearColor
-        tintColor = tint.routePickerColor()
-    }
-
-internal fun Color.routePickerColor(): UIColor {
-    // UIColor's RGB initializer reads sRGB components, including for cover-derived colours.
-    val srgb = convert(ColorSpaces.Srgb)
-    return UIColor(
-        red = srgb.red.toDouble(),
-        green = srgb.green.toDouble(),
-        blue = srgb.blue.toDouble(),
-        alpha = srgb.alpha.toDouble(),
-    )
-}
 
 private const val TAG = "AirPlay"
 
