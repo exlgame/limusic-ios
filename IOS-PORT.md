@@ -23,14 +23,15 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | Workflow `ios-ipa` (framework + `xcodebuild` + zip `Payload`) | vert : IPA `arm64` de 31 Mo (Release) |
 | IPA non signée à sideloader | produite par la CI (`dist/Limusic-unsigned.ipa`) |
 | Écran verrouillé : `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`, interruptions, route | fait, validé sur l'iPhone |
-| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.1.2) |
-| Version en préparation | `v0.2.0` (branche `release/v0.2.0`, build Release ; validation iPhone avant publication) |
-| Diagnostics | `app.log` + `boot.log` + `crash.log`, et le log unifié Apple (sous-système `com.simohypers.limusic`, catégories `boot`/`player`/`network`/`ui`) |
+| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.2.0) |
+| Version publiée | `v0.2.0` (GitHub Releases, build Release, IPA build 8) |
+| Diagnostics | `app.log` + `boot.log` + `crash.log`, et le log unifié Apple (sous-système `com.simohypers.limusic`, catégories `boot`/`player`/`network`/`ui`), URLs signées/tokens/cookies masqués dans les deux |
 | Cohérence iOS : version lue depuis l'Info.plist, notes de version du dépôt iOS, capacités | fait |
 | Deep links `limusic://` (`CFBundleURLTypes` + `onOpenURL`) | fait |
 | Pré-résolution des deux pistes suivantes | fait |
-| Téléchargements hors ligne : AAC dans `Documents/downloads`, lecture locale, réconciliation au lancement | fait, à valider sur l'iPhone |
-| Égaliseur dix bandes : DSP C portable, `MTAudioProcessingTap` par item, presets AutoEq communs | fait, à valider à l'oreille |
+| Téléchargements hors ligne : AAC dans `Documents/downloads`, lecture locale, réconciliation au lancement | fait, validé sur l'iPhone |
+| Longs mixes DJ : playlist HLS `EXT-X-BYTERANGE` depuis `sidx`, fallback range loader 4 Mio | fait, validé sur l'iPhone (4 mixes, seek) |
+| Égaliseur dix bandes : DSP C portable, `MTAudioProcessingTap` par item, presets AutoEq communs | fait, validé à l'oreille |
 | Sortie audio : picker AirPlay/Bluetooth/speaker d'Apple dans la feuille de sortie | fait |
 | Fonctionnalités iOS restantes (PIP, Cast Google, widget, signature) | phases 3 et 4 |
 
@@ -243,7 +244,10 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
       fraîchement signée, trois essais, puis l'erreur est remontée pour que la file avance.
 - [x] Journal de diagnostic : chaque changement d'état du lecteur (position, durée, raison),
       les interruptions audio, les changements de route et les passages en arrière-plan ou
-      sous pression mémoire laissent une ligne dans `app.log`.
+      sous pression mémoire laissent une ligne dans `app.log`. Les URLs signées et les
+      tokens/cookies sont masqués avant l'écriture dans `app.log`/`error.log` comme dans OSLog.
+- [x] Longs mixes DJ : playlist HLS à plages d'octets construite depuis l'en-tête fMP4, avec
+      repli sur le chargeur par plages de 4 Mio.
 - [x] « Signaler un bug » et « Suggérer une idée » ouvrent les formulaires de ce dépôt ; les
       résumés des pages Réglages ne citent plus les fonctions masquées sur iOS.
 - [x] Mise à jour : l'app compare sa version aux releases de ce dépôt, propose la nouvelle au
@@ -293,6 +297,26 @@ retire l'`AVAudioMix` au lieu de faire tourner un filtre neutre, et un tap qui n
 frames (certaines routes AirPlay, HLS) le signale puis laisse passer le son plutôt que de le couper.
 Le workflow `native-tests` compile le même fichier C sur Ubuntu et vérifie les bandes, le préampli et
 la rampe de lissage, sans runner macOS.
+
+### Longs mixes et journaux
+
+Un mix DJ de 60–200 Mo est un fMP4 AAC progressif. AVFoundation le scanne du début à la fin avant
+de le déclarer prêt, et googlevideo bride un GET ou un `Range` ouvert à la vitesse réelle : le
+démarrage prenait de 6 à 33 s. Le lecteur lit désormais l'en-tête `ftyp`/`moov`/`sidx` par
+requêtes `Range` bornées (64 Kio, jusqu'à 1 Mio), en déduit une playlist HLS VOD (`EXT-X-MAP` +
+`EXT-X-BYTERANGE`) dans `Fmp4HlsPlaylist.kt` (Kotlin pur, tests JVM), et la sert à AVFoundation via
+`AVAssetResourceLoader`. AVFoundation ne demande alors que le segment d'init et les fragments
+autour de la tête de lecture. Si l'en-tête est illisible ou si le réseau tombe, le repli
+`IosStreamResourceLoader` sert le flux par plages bornées de 4 Mio. Les quatre mixes de validation
+(`2aH0zALB2sA`, `rKPBq_j4buQ`, `gy9cx9GFqU0`, `kKrbZUhTZDY`) démarrent en moins d'une seconde et
+le seek fonctionne. Une coupure réseau pendant un flux non téléchargé affiche l'erreur `-1011` de
+mise en cache ; les fichiers déjà téléchargés restent jouables hors ligne.
+
+Les journaux ne contiennent plus d'URL signée : `Logger.kt` masque les requêtes URL, les jetons
+`Bearer`, les affectations de credentials et les codes OAuth, à la fois dans les fichiers
+`app.log`/`error.log` et dans OSLog public. Les messages d'échec réseau passent par un résumé
+`logSummary()` qui remplace toute URL par `[url]` ; le test `LoggerRedactionTest` couvre ces cas
+sans appareil.
 
 Idée et base de code reprises du fork `extremofr4n/limusic-ios` (Francisco), même licence GPL-3.0.
 
