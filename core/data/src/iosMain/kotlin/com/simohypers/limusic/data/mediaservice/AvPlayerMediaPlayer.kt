@@ -1,6 +1,7 @@
 package com.simohypers.limusic.data.mediaservice
 
 import com.simohypers.limusic.common.MERGING_DATA_TYPE
+import com.simohypers.limusic.common.withoutRangeParam
 import com.simohypers.limusic.data.download.IosDownloads
 import com.simohypers.limusic.domain.data.entities.NewFormatEntity
 import com.simohypers.limusic.domain.data.player.GenericCastState
@@ -14,6 +15,7 @@ import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerInterface
 import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerListener
 import com.simohypers.limusic.domain.repository.StreamRepository
 import com.simohypers.limusic.logger.Logger
+import com.simohypers.limusic.logger.logSummary
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +63,7 @@ import platform.AVFoundation.preventsDisplaySleepDuringVideoPlayback
 import platform.AVFoundation.rate
 import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import platform.AVFoundation.resourceLoader
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.status
 import platform.AVFoundation.timeControlStatus
@@ -76,6 +79,7 @@ import platform.Foundation.NSError
 import platform.Foundation.NSURL
 import platform.Foundation.NSValue
 import platform.darwin.NSObjectProtocol
+import platform.darwin.dispatch_get_main_queue
 import kotlin.math.roundToLong
 
 /**
@@ -112,6 +116,14 @@ private const val HEALTHY_AFTER_MS = 10_000L
 private const val MAX_STALL_RECOVERIES = 3
 
 /**
+ * How far into an item counts as "it actually played". AVPlayer reports a few milliseconds of
+ * clock as soon as it enters `playing`, so testing `position > 0` switched the watchdog from the
+ * startup window to the shorter stall window while the item was still filling its first buffer:
+ * a slow long track that had just become READY was reloaded 4 ms later and blamed on its stream.
+ */
+private const val PLAYED_AFTER_MS = 1_000L
+
+/**
  * How close to the end counts as "finished", not "stalled": inside that window AVPlayer may sit
  * in `waiting` for a moment before delivering the end notification, and a reload there would
  * replay the last second instead of moving on.
@@ -137,7 +149,20 @@ private const val DURATION_SLACK_MS = 3_000L
 private data class ResolvedStream(
     val url: String,
     val durationMs: Long,
+    /** Declared file size, when known; lets the HLS builder and range loader bound their requests. */
+    val contentLength: Long = 0L,
+    val mimeType: String? = null,
+    /** Byte-range HLS manifest for a long progressive fMP4; null keeps the plain or range path. */
+    val hlsPlaylist: String? = null,
 )
+
+/**
+ * Long progressive streams start through an HLS byte-range playlist built from their fMP4 index so
+ * AVFoundation fetches only the init segment and the fragments it needs. If that cannot be built
+ * they fall back to [IosStreamResourceLoader], which streams the same URL in bounded 4 MiB ranges.
+ * Short songs never hit googlevideo's open-ended throttle and stay on the plain URL.
+ */
+private const val CHUNKED_STREAM_MIN_BYTES = 8L * 1024L * 1024L
 
 /**
  * AVPlayer backend for [MediaPlayerInterface].
@@ -167,6 +192,9 @@ internal class AvPlayerMediaPlayer(
     private var items = emptyList<GenericMediaItem>()
     private var index = -1
     private var playerItem: AVPlayerItem? = null
+    private var streamLoader: IosStreamResourceLoader? = null
+    private var playlistLoader: IosHlsPlaylistLoader? = null
+    private var hlsSession = 0L
     private var endObserver: NSObjectProtocol? = null
     private var failureObserver: NSObjectProtocol? = null
     private var stallObserver: NSObjectProtocol? = null
@@ -206,6 +234,9 @@ internal class AvPlayerMediaPlayer(
      * there while it buffers, which is not a stall; only an item that played and then stopped is.
      */
     private var itemHasPlayed = false
+
+    /** Whether the current item has reached READY, so its loading time is not counted as a stall. */
+    private var itemReady = false
 
     /** Where the track should start once its URL is resolved; also holds a seek made meanwhile. */
     private var pendingPositionMs = 0L
@@ -273,6 +304,7 @@ internal class AvPlayerMediaPlayer(
         playerItem = null
         detachItemObserver()
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
         player.pause()
         player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
         setState(PlayerConstants.STATE_IDLE)
@@ -405,6 +437,7 @@ internal class AvPlayerMediaPlayer(
         playerItem = null
         detachItemObserver()
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
         setState(PlayerConstants.STATE_IDLE)
         notifyTimeline()
     }
@@ -582,6 +615,7 @@ internal class AvPlayerMediaPlayer(
         }
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
         if (IosPlayback.player === player) IosPlayback.player = null
         items = emptyList()
         index = -1
@@ -610,6 +644,8 @@ internal class AvPlayerMediaPlayer(
         progressPositionMs = positionMs
         progressMark = TimeSource.Monotonic.markNow()
         healthyMark = null
+        itemReady = false
+        itemHasPlayed = false
         _playWhenReady = play
         pendingPositionMs = positionMs
         lastKnownPositionMs = positionMs
@@ -617,6 +653,7 @@ internal class AvPlayerMediaPlayer(
         detachItemObserver()
         playerItem = null
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
 
         setState(PlayerConstants.STATE_BUFFERING)
         notifyLoading(true)
@@ -634,7 +671,7 @@ internal class AvPlayerMediaPlayer(
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
-                        Logger.e("AvPlayer", "resolve failed for ${item.mediaId}: ${t.message}")
+                        Logger.e("AvPlayer", "resolve failed for ${item.mediaId}: ${t.logSummary()}")
                         null
                     }
                 if (resolved == null) {
@@ -668,7 +705,7 @@ internal class AvPlayerMediaPlayer(
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
-                        Logger.w("AvPlayer", "pre-resolve failed for ${item.mediaId}: ${t.message}")
+                        Logger.w("AvPlayer", "pre-resolve failed for ${item.mediaId}: ${t.logSummary()}")
                     }
                 }
             }
@@ -706,7 +743,9 @@ internal class AvPlayerMediaPlayer(
         val cachedUrl = cached?.audioUrl
         if (cached != null && cachedUrl != null && cached.expiredTime > now()) {
             Logger.d("AvPlayer", "cached stream for $videoId (itag ${cached.itag})")
-            return ResolvedStream(cachedUrl, cached.durationMs())
+            return prepareHls(
+                ResolvedStream(cachedUrl, cached.durationMs(), cached.contentLength ?: 0L, cached.mimeType),
+            )
         }
 
         val fresh =
@@ -722,7 +761,30 @@ internal class AvPlayerMediaPlayer(
         // row holds the catalog length for the stream we just got. A live stream writes none, and
         // a row left by an earlier play is expired: neither may cap anything.
         val row = streamRepository.getNewFormat(videoId).firstOrNull()?.takeIf { it.expiredTime > now() }
-        return ResolvedStream(withoutRange(fresh), row?.durationMs() ?: 0L)
+        return prepareHls(
+            ResolvedStream(
+                withoutRangeParam(fresh),
+                row?.durationMs() ?: 0L,
+                row?.contentLength ?: 0L,
+                row?.mimeType,
+            ),
+        )
+    }
+
+    /**
+     * Builds the HLS byte-range manifest for a long progressive fMP4 from its first bounded header
+     * range. Any failure keeps the stream on the range-loader fallback, never failing the track.
+     */
+    private suspend fun prepareHls(stream: ResolvedStream): ResolvedStream {
+        if (!wantsFmp4Hls(stream)) return stream
+        val playlist = IosFmp4Hls.preparePlaylist(stream.url, stream.contentLength) ?: return stream
+        return stream.copy(hlsPlaylist = playlist)
+    }
+
+    private fun wantsFmp4Hls(stream: ResolvedStream): Boolean {
+        val url = stream.url
+        val isHttp = url.startsWith("http://") || url.startsWith("https://")
+        return isHttp && useChunkedStream(stream, isHttp)
     }
 
     /** The catalog length of a format row, in milliseconds, or 0 when YouTube did not give one. */
@@ -735,13 +797,6 @@ internal class AvPlayerMediaPlayer(
         val bitsPerSecond = bitrate ?: 0
         return if (bytes > 0L && bitsPerSecond > 0) bytes * 8000L / bitsPerSecond else 0L
     }
-
-    /**
-     * `getStream` tailors its URL to ExoPlayer: a fixed `range=0-<size>` query keeps the byte
-     * window deterministic there. AVPlayer negotiates ranges through HTTP headers itself and the
-     * same query would pin it to that one window, so hand it the plain URL.
-     */
-    private fun withoutRange(url: String): String = url.substringBefore("&range=")
 
     /**
      * The row [resolveUri] caches a stream under: the audio id with any Android "Video" prefix
@@ -762,8 +817,9 @@ internal class AvPlayerMediaPlayer(
     ) {
         if (stopped || index != targetIndex || items.getOrNull(targetIndex)?.mediaId != item.mediaId) return
         val url = stream.url
+        val isHttp = url.startsWith("http://") || url.startsWith("https://")
         val nsUrl =
-            if (url.startsWith("http://") || url.startsWith("https://")) {
+            if (isHttp) {
                 NSURL.URLWithString(url)
             } else {
                 NSURL.fileURLWithPath(url)
@@ -774,11 +830,40 @@ internal class AvPlayerMediaPlayer(
         endHandled = false
 
         detachItemObserver()
-        val asset = AVURLAsset(uRL = nsUrl, options = null)
+        var newLoader: IosStreamResourceLoader? = null
+        var newPlaylistLoader: IosHlsPlaylistLoader? = null
+        val playlist = stream.hlsPlaylist?.takeIf { isHttp }
+        val playlistUrl = playlist?.let { NSURL.URLWithString(nextHlsPlaylistUrl()) }
+        val proxyUrl =
+            if (playlist == null && useChunkedStream(stream, isHttp)) {
+                streamProxyUrl(url)?.let { NSURL.URLWithString(it) }
+            } else {
+                null
+            }
+        val asset =
+            if (playlist != null && playlistUrl != null) {
+                val loader = IosHlsPlaylistLoader(playlist)
+                newPlaylistLoader = loader
+                AVURLAsset(uRL = playlistUrl, options = null).also {
+                    it.resourceLoader.setDelegate(loader, dispatch_get_main_queue())
+                }
+            } else if (proxyUrl != null) {
+                val loader = IosStreamResourceLoader(url, stream.contentLength, stream.mimeType)
+                newLoader = loader
+                AVURLAsset(uRL = proxyUrl, options = null).also {
+                    it.resourceLoader.setDelegate(loader, dispatch_get_main_queue())
+                }
+            } else {
+                AVURLAsset(uRL = nsUrl, options = null)
+            }
         val newItem = AVPlayerItem(asset = asset)
         IosEqualizer.detach(playerItem)
         playerItem = newItem
+        val oldLoader = streamLoader
+        streamLoader = newLoader
+        playlistLoader = newPlaylistLoader
         player.replaceCurrentItemWithPlayerItem(newItem)
+        oldLoader?.close()
         attachItemObserver(newItem)
         IosEqualizer.applyTo(newItem)
         // A reload starts a fresh watch window: the stall report belongs to the item we just left.
@@ -787,6 +872,7 @@ internal class AvPlayerMediaPlayer(
         progressPositionMs = pendingPositionMs
         progressMark = TimeSource.Monotonic.markNow()
         healthyMark = null
+        itemReady = false
         itemHasPlayed = false
         reportedFailure = false
 
@@ -817,6 +903,43 @@ internal class AvPlayerMediaPlayer(
         } else {
             player.pause()
         }
+    }
+
+    /**
+     * Only long progressive audio needs the range proxy: shorter files come back at full speed
+     * from a plain GET, and an HLS manifest or a live stream has no byte length to range over.
+     */
+    private fun useChunkedStream(
+        stream: ResolvedStream,
+        isHttp: Boolean,
+    ): Boolean {
+        val type = stream.mimeType ?: return false
+        if (type.contains("mpegurl", ignoreCase = true)) return false
+        return isHttp &&
+            type.startsWith("audio/") &&
+            stream.contentLength > CHUNKED_STREAM_MIN_BYTES
+    }
+
+    /** Routes the asset through [IosStreamResourceLoader] by giving it a scheme only it answers. */
+    private fun streamProxyUrl(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        return "$STREAM_PROXY_SCHEME://${url.substring(schemeEnd + 3)}"
+    }
+
+    /**
+     * A fresh custom-scheme URL per playlist so neither AVFoundation nor NSURLCache can hand an
+     * earlier item's manifest to the loader that answers for this one.
+     */
+    private fun nextHlsPlaylistUrl(): String {
+        hlsSession++
+        return "$HLS_PROXY_SCHEME://stream/$hlsSession/stream.m3u8"
+    }
+
+    private fun releaseStreamLoader() {
+        streamLoader?.close()
+        streamLoader = null
+        playlistLoader = null
     }
 
     private fun failLoad(
@@ -937,7 +1060,7 @@ internal class AvPlayerMediaPlayer(
                 // The URL may have expired between the format row being written and this play;
                 // mark it stale so the retry resolves a fresh one.
                 if (!tryRecover("item failed")) {
-                    invalidateCurrentFormat()
+                    expireCurrentFormat()
                     reportFailure(error)
                 }
             }
@@ -960,8 +1083,15 @@ internal class AvPlayerMediaPlayer(
         val control = player.timeControlStatus
         val playing = control == AVPlayerTimeControlStatusPlaying
         val position = currentPosition
+        // Loading the header is not a stall: start a fresh startup window when the item turns
+        // READY, rather than counting the resolve/range time against the first samples.
+        if (item.status == AVPlayerItemStatusReadyToPlay && !itemReady) {
+            itemReady = true
+            progressPositionMs = position
+            progressMark = TimeSource.Monotonic.markNow()
+        }
         if (playing) lastKnownPositionMs = position
-        if (position > 0L) itemHasPlayed = true
+        if (position >= PLAYED_AFTER_MS) itemHasPlayed = true
         if (control != lastTimeControlStatus) {
             lastTimeControlStatus = control
             // Every commanded and uncommanded stop passes through here: an item that ends early,
@@ -1005,13 +1135,23 @@ internal class AvPlayerMediaPlayer(
         // Sound is wanted, the item is loaded, and the clock has stopped short of the end: that
         // is the "song stops halfway" state. AVPlayer waits instead of failing, so reload the
         // item at the same second with a freshly signed URL. An item that never started gets the
-        // longer [STARTUP_STALL_AFTER_MS] window: buffering is not a dead stream.
-        val stalled =
+        // longer [STARTUP_STALL_AFTER_MS] window: buffering is not a dead stream. An item still
+        // `Unknown` past that window never got its first response either; without this it would
+        // sit in `waiting` forever because neither READY nor the duration-based check applies.
+        val startupStuck =
             _playWhenReady &&
-                item.status == AVPlayerItemStatusReadyToPlay &&
-                lastDuration > 0L &&
-                position < lastDuration - STALL_MIN_REMAINING_MS &&
-                sinceProgressMs >= stallWindowMs
+                item.status != AVPlayerItemStatusReadyToPlay &&
+                !itemHasPlayed &&
+                sinceProgressMs >= STARTUP_STALL_AFTER_MS
+        val stalled =
+            startupStuck ||
+                (
+                    _playWhenReady &&
+                        item.status == AVPlayerItemStatusReadyToPlay &&
+                        lastDuration > 0L &&
+                        position < lastDuration - STALL_MIN_REMAINING_MS &&
+                        sinceProgressMs >= stallWindowMs
+                )
         if (stalled) {
             healthyMark = null
             if (recoveryAttempts < MAX_STALL_RECOVERIES) {
@@ -1020,7 +1160,7 @@ internal class AvPlayerMediaPlayer(
                 // Out of retries and the clock still is not moving: report it so the queue moves on.
                 stallReported = true
                 Logger.e("AvPlayer", "still stalled at ${position}ms after $recoveryAttempts retries")
-                invalidateCurrentFormat()
+                expireCurrentFormat()
                 reportFailure(null)
             }
         } else if (playing && sinceProgressMs < 1_000) {
@@ -1057,8 +1197,6 @@ internal class AvPlayerMediaPlayer(
         val at = maxOf(currentPosition, lastKnownPositionMs)
         if (lastDuration > 0L && at >= lastDuration - STALL_MIN_REMAINING_MS) return false
         val item = currentMediaItem ?: return false
-        // Nothing was ever heard: the URL may simply be stale, and its client has not failed yet.
-        val neverPlayed = !itemHasPlayed && at <= 0L
         recoveryAttempts++
         pendingPositionMs = at
         progressPositionMs = at
@@ -1081,18 +1219,13 @@ internal class AvPlayerMediaPlayer(
         resolveJob =
             scope.launch {
                 try {
-                    // Invalidate (and await it) before resolving: otherwise the cached row is still
-                    // fresh and resolveUri hands back the very URL that just died. A stream that
-                    // never produced a sample only loses its URL: banning its client on the first
-                    // retry would leave the next resolve with fewer clients, or none.
+                    // Expire (and await it) before resolving: otherwise the cached row is still
+                    // fresh and resolveUri hands back the very URL that just died. Only the URL is
+                    // dropped, not the client: invalidateFormat also bars WEB_REMIX for half an
+                    // hour, and on iOS the fallbacks do not play for every listener, so one
+                    // dropped connection must not take the track's working client away.
                     formatCacheKey(item)?.let { key ->
-                        runCatching {
-                            if (neverPlayed && recoveryAttempts == 1) {
-                                streamRepository.expireFormat(key)
-                            } else {
-                                streamRepository.invalidateFormat(key)
-                            }
-                        }
+                        runCatching { streamRepository.expireFormat(key) }
                     }
                     val resolved =
                         try {
@@ -1100,7 +1233,7 @@ internal class AvPlayerMediaPlayer(
                         } catch (c: CancellationException) {
                             throw c
                         } catch (t: Throwable) {
-                            Logger.e("AvPlayer", "recovery failed to resolve ${item.mediaId}: ${t.message}")
+                            Logger.e("AvPlayer", "recovery failed to resolve ${item.mediaId}: ${t.logSummary()}")
                             null
                         }
                     if (resolved == null) {
@@ -1138,13 +1271,14 @@ internal class AvPlayerMediaPlayer(
         if (tryRecover("failed to play to end")) return
         if (stopped || !_playWhenReady) return
         Logger.e("AvPlayer", "gave up after $recoveryAttempts retries for ${currentMediaItem?.mediaId}")
-        invalidateCurrentFormat()
+        expireCurrentFormat()
         reportFailure(null)
     }
 
-    private fun invalidateCurrentFormat() {
+    private fun expireCurrentFormat() {
         val key = formatCacheKey(currentMediaItem) ?: return
-        scope.launch { runCatching { streamRepository.invalidateFormat(key) } }
+        // Same reason as in tryRecover: a retry needs a fresh URL, not a banned WEB_REMIX.
+        scope.launch { runCatching { streamRepository.expireFormat(key) } }
     }
 
     private fun timeControlName(status: Long): String =
@@ -1202,5 +1336,7 @@ internal class AvPlayerMediaPlayer(
     private companion object {
         const val SEEK_STEP_MS = 10_000L
         const val PREV_REWIND_MS = 3_000L
+        const val STREAM_PROXY_SCHEME = "limusic-stream"
+        const val HLS_PROXY_SCHEME = "limusic-hls"
     }
 }
