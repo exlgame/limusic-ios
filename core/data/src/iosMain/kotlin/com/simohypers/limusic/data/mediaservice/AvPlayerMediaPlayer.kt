@@ -148,15 +148,18 @@ private const val DURATION_SLACK_MS = 3_000L
 private data class ResolvedStream(
     val url: String,
     val durationMs: Long,
-    /** Declared file size, when known; lets the chunked loader answer range requests. */
+    /** Declared file size, when known; lets the HLS builder and range loader bound their requests. */
     val contentLength: Long = 0L,
     val mimeType: String? = null,
+    /** Byte-range HLS manifest for a long progressive fMP4; null keeps the plain or range path. */
+    val hlsPlaylist: String? = null,
 )
 
 /**
- * Long progressive streams go through [IosStreamResourceLoader] so AVPlayer's byte requests become
- * bounded 4 MiB ranges. Short songs never hit googlevideo's open-ended throttle and stay on the
- * plain URL, keeping the common path untouched.
+ * Long progressive streams start through an HLS byte-range playlist built from their fMP4 index so
+ * AVFoundation fetches only the init segment and the fragments it needs. If that cannot be built
+ * they fall back to [IosStreamResourceLoader], which streams the same URL in bounded 4 MiB ranges.
+ * Short songs never hit googlevideo's open-ended throttle and stay on the plain URL.
  */
 private const val CHUNKED_STREAM_MIN_BYTES = 8L * 1024L * 1024L
 
@@ -189,6 +192,8 @@ internal class AvPlayerMediaPlayer(
     private var index = -1
     private var playerItem: AVPlayerItem? = null
     private var streamLoader: IosStreamResourceLoader? = null
+    private var playlistLoader: IosHlsPlaylistLoader? = null
+    private var hlsSession = 0L
     private var endObserver: NSObjectProtocol? = null
     private var failureObserver: NSObjectProtocol? = null
     private var stallObserver: NSObjectProtocol? = null
@@ -737,7 +742,9 @@ internal class AvPlayerMediaPlayer(
         val cachedUrl = cached?.audioUrl
         if (cached != null && cachedUrl != null && cached.expiredTime > now()) {
             Logger.d("AvPlayer", "cached stream for $videoId (itag ${cached.itag})")
-            return ResolvedStream(cachedUrl, cached.durationMs(), cached.contentLength ?: 0L, cached.mimeType)
+            return prepareHls(
+                ResolvedStream(cachedUrl, cached.durationMs(), cached.contentLength ?: 0L, cached.mimeType),
+            )
         }
 
         val fresh =
@@ -753,12 +760,30 @@ internal class AvPlayerMediaPlayer(
         // row holds the catalog length for the stream we just got. A live stream writes none, and
         // a row left by an earlier play is expired: neither may cap anything.
         val row = streamRepository.getNewFormat(videoId).firstOrNull()?.takeIf { it.expiredTime > now() }
-        return ResolvedStream(
-            withoutRangeParam(fresh),
-            row?.durationMs() ?: 0L,
-            row?.contentLength ?: 0L,
-            row?.mimeType,
+        return prepareHls(
+            ResolvedStream(
+                withoutRangeParam(fresh),
+                row?.durationMs() ?: 0L,
+                row?.contentLength ?: 0L,
+                row?.mimeType,
+            ),
         )
+    }
+
+    /**
+     * Builds the HLS byte-range manifest for a long progressive fMP4 from its first bounded header
+     * range. Any failure keeps the stream on the range-loader fallback, never failing the track.
+     */
+    private suspend fun prepareHls(stream: ResolvedStream): ResolvedStream {
+        if (!wantsFmp4Hls(stream)) return stream
+        val playlist = IosFmp4Hls.preparePlaylist(stream.url, stream.contentLength) ?: return stream
+        return stream.copy(hlsPlaylist = playlist)
+    }
+
+    private fun wantsFmp4Hls(stream: ResolvedStream): Boolean {
+        val url = stream.url
+        val isHttp = url.startsWith("http://") || url.startsWith("https://")
+        return isHttp && useChunkedStream(stream, isHttp)
     }
 
     /** The catalog length of a format row, in milliseconds, or 0 when YouTube did not give one. */
@@ -805,14 +830,23 @@ internal class AvPlayerMediaPlayer(
 
         detachItemObserver()
         var newLoader: IosStreamResourceLoader? = null
+        var newPlaylistLoader: IosHlsPlaylistLoader? = null
+        val playlist = stream.hlsPlaylist?.takeIf { isHttp }
+        val playlistUrl = playlist?.let { NSURL.URLWithString(nextHlsPlaylistUrl()) }
         val proxyUrl =
-            if (useChunkedStream(stream, isHttp)) {
+            if (playlist == null && useChunkedStream(stream, isHttp)) {
                 streamProxyUrl(url)?.let { NSURL.URLWithString(it) }
             } else {
                 null
             }
         val asset =
-            if (proxyUrl != null) {
+            if (playlist != null && playlistUrl != null) {
+                val loader = IosHlsPlaylistLoader(playlist)
+                newPlaylistLoader = loader
+                AVURLAsset(uRL = playlistUrl, options = null).also {
+                    it.resourceLoader.setDelegate(loader, dispatch_get_main_queue())
+                }
+            } else if (proxyUrl != null) {
                 val loader = IosStreamResourceLoader(url, stream.contentLength, stream.mimeType)
                 newLoader = loader
                 AVURLAsset(uRL = proxyUrl, options = null).also {
@@ -826,6 +860,7 @@ internal class AvPlayerMediaPlayer(
         playerItem = newItem
         val oldLoader = streamLoader
         streamLoader = newLoader
+        playlistLoader = newPlaylistLoader
         player.replaceCurrentItemWithPlayerItem(newItem)
         oldLoader?.close()
         attachItemObserver(newItem)
@@ -891,9 +926,19 @@ internal class AvPlayerMediaPlayer(
         return "$STREAM_PROXY_SCHEME://${url.substring(schemeEnd + 3)}"
     }
 
+    /**
+     * A fresh custom-scheme URL per playlist so neither AVFoundation nor NSURLCache can hand an
+     * earlier item's manifest to the loader that answers for this one.
+     */
+    private fun nextHlsPlaylistUrl(): String {
+        hlsSession++
+        return "$HLS_PROXY_SCHEME://stream/$hlsSession/stream.m3u8"
+    }
+
     private fun releaseStreamLoader() {
         streamLoader?.close()
         streamLoader = null
+        playlistLoader = null
     }
 
     private fun failLoad(
@@ -1291,5 +1336,6 @@ internal class AvPlayerMediaPlayer(
         const val SEEK_STEP_MS = 10_000L
         const val PREV_REWIND_MS = 3_000L
         const val STREAM_PROXY_SCHEME = "limusic-stream"
+        const val HLS_PROXY_SCHEME = "limusic-hls"
     }
 }
