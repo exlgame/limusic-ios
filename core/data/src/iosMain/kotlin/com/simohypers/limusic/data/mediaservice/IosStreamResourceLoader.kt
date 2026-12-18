@@ -61,6 +61,12 @@ internal class IosStreamResourceLoader(
         shouldWaitForLoadingOfRequestedResource: AVAssetResourceLoadingRequest,
     ): Boolean {
         val request = shouldWaitForLoadingOfRequestedResource
+        request.dataRequest?.let { data ->
+            Logger.d(
+                "AvPlayer",
+                "range request offset=${data.requestedOffset} length=${data.requestedLength} allToEnd=${data.requestsAllDataToEndOfResource}",
+            )
+        }
         val job = scope.launch { serve(request) }
         jobs[request] = job
         job.invokeOnCompletion { jobs.remove(request) }
@@ -98,6 +104,7 @@ internal class IosStreamResourceLoader(
                     } else {
                         minOf(totalLength, start + data.requestedLength)
                     }
+                Logger.d("AvPlayer", "range serve $start..$endExclusive of ${totalLength}B")
                 var position = start
                 while (position < endExclusive) {
                     if (request.isCancelled()) return
@@ -108,6 +115,7 @@ internal class IosStreamResourceLoader(
                     }
                     position = chunkEndExclusive
                 }
+                Logger.d("AvPlayer", "range served $start..$endExclusive of ${totalLength}B")
             }
             if (!request.isCancelled()) request.finishLoading()
         } catch (c: CancellationException) {
@@ -193,6 +201,6 @@ private const val STREAM_BUFFER_BYTES = 64L * 1024L
 private const val STREAM_CHUNK_BYTES = 4L * 1024L * 1024L
 private const val HEADER_RANGE = "Range"
 private const val HEADER_CONTENT_RANGE = "Content-Range"
-private const val STREAM_USER_AGENT =
+internal const val STREAM_USER_AGENT =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) " +
         "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
