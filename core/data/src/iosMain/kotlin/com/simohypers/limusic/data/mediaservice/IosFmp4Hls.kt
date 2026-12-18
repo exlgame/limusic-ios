@@ -120,7 +120,7 @@ internal object IosFmp4Hls {
                 var filled = 0
                 val channel = response.bodyAsChannel()
                 while (filled < out.size && !channel.isClosedForRead) {
-                    val packet = channel.readRemaining(minOf(out.size - filled, READ_BUFFER_BYTES))
+                    val packet = channel.readRemaining(minOf((out.size - filled).toLong(), READ_BUFFER_BYTES))
                     while (!packet.exhausted() && filled < out.size) {
                         val bytes = packet.readByteArray()
                         val take = minOf(bytes.size, out.size - filled)
