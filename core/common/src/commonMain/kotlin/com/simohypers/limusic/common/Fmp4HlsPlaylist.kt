@@ -81,7 +81,7 @@ fun buildFmp4HlsPlaylist(
             "sidx" -> {
                 if (end > header.size) return Fmp4HlsResult.NeedMore(end)
                 if (!sawFtyp || initEnd <= 0L) return Fmp4HlsResult.Invalid
-                val sidx = parseSidx(header, start, end, boxHeader) ?: return Fmp4HlsResult.Invalid
+                val sidx = parseSidx(header, start, end.toInt(), boxHeader) ?: return Fmp4HlsResult.Invalid
                 return buildPlaylist(
                     initEnd = initEnd,
                     sidxEnd = end,
