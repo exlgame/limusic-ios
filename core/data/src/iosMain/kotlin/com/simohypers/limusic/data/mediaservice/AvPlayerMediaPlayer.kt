@@ -115,6 +115,14 @@ private const val HEALTHY_AFTER_MS = 10_000L
 private const val MAX_STALL_RECOVERIES = 3
 
 /**
+ * How far into an item counts as "it actually played". AVPlayer reports a few milliseconds of
+ * clock as soon as it enters `playing`, so testing `position > 0` switched the watchdog from the
+ * startup window to the shorter stall window while the item was still filling its first buffer:
+ * a slow long track that had just become READY was reloaded 4 ms later and blamed on its stream.
+ */
+private const val PLAYED_AFTER_MS = 1_000L
+
+/**
  * How close to the end counts as "finished", not "stalled": inside that window AVPlayer may sit
  * in `waiting` for a moment before delivering the end notification, and a reload there would
  * replay the last second instead of moving on.
@@ -220,6 +228,9 @@ internal class AvPlayerMediaPlayer(
      * there while it buffers, which is not a stall; only an item that played and then stopped is.
      */
     private var itemHasPlayed = false
+
+    /** Whether the current item has reached READY, so its loading time is not counted as a stall. */
+    private var itemReady = false
 
     /** Where the track should start once its URL is resolved; also holds a seek made meanwhile. */
     private var pendingPositionMs = 0L
@@ -627,6 +638,8 @@ internal class AvPlayerMediaPlayer(
         progressPositionMs = positionMs
         progressMark = TimeSource.Monotonic.markNow()
         healthyMark = null
+        itemReady = false
+        itemHasPlayed = false
         _playWhenReady = play
         pendingPositionMs = positionMs
         lastKnownPositionMs = positionMs
@@ -823,6 +836,7 @@ internal class AvPlayerMediaPlayer(
         progressPositionMs = pendingPositionMs
         progressMark = TimeSource.Monotonic.markNow()
         healthyMark = null
+        itemReady = false
         itemHasPlayed = false
         reportedFailure = false
 
@@ -1000,7 +1014,7 @@ internal class AvPlayerMediaPlayer(
                 // The URL may have expired between the format row being written and this play;
                 // mark it stale so the retry resolves a fresh one.
                 if (!tryRecover("item failed")) {
-                    invalidateCurrentFormat()
+                    expireCurrentFormat()
                     reportFailure(error)
                 }
             }
@@ -1023,8 +1037,15 @@ internal class AvPlayerMediaPlayer(
         val control = player.timeControlStatus
         val playing = control == AVPlayerTimeControlStatusPlaying
         val position = currentPosition
+        // Loading the header is not a stall: start a fresh startup window when the item turns
+        // READY, rather than counting the resolve/range time against the first samples.
+        if (item.status == AVPlayerItemStatusReadyToPlay && !itemReady) {
+            itemReady = true
+            progressPositionMs = position
+            progressMark = TimeSource.Monotonic.markNow()
+        }
         if (playing) lastKnownPositionMs = position
-        if (position > 0L) itemHasPlayed = true
+        if (position >= PLAYED_AFTER_MS) itemHasPlayed = true
         if (control != lastTimeControlStatus) {
             lastTimeControlStatus = control
             // Every commanded and uncommanded stop passes through here: an item that ends early,
@@ -1093,7 +1114,7 @@ internal class AvPlayerMediaPlayer(
                 // Out of retries and the clock still is not moving: report it so the queue moves on.
                 stallReported = true
                 Logger.e("AvPlayer", "still stalled at ${position}ms after $recoveryAttempts retries")
-                invalidateCurrentFormat()
+                expireCurrentFormat()
                 reportFailure(null)
             }
         } else if (playing && sinceProgressMs < 1_000) {
@@ -1130,8 +1151,6 @@ internal class AvPlayerMediaPlayer(
         val at = maxOf(currentPosition, lastKnownPositionMs)
         if (lastDuration > 0L && at >= lastDuration - STALL_MIN_REMAINING_MS) return false
         val item = currentMediaItem ?: return false
-        // Nothing was ever heard: the URL may simply be stale, and its client has not failed yet.
-        val neverPlayed = !itemHasPlayed && at <= 0L
         recoveryAttempts++
         pendingPositionMs = at
         progressPositionMs = at
@@ -1154,18 +1173,13 @@ internal class AvPlayerMediaPlayer(
         resolveJob =
             scope.launch {
                 try {
-                    // Invalidate (and await it) before resolving: otherwise the cached row is still
-                    // fresh and resolveUri hands back the very URL that just died. A stream that
-                    // never produced a sample only loses its URL: banning its client on the first
-                    // retry would leave the next resolve with fewer clients, or none.
+                    // Expire (and await it) before resolving: otherwise the cached row is still
+                    // fresh and resolveUri hands back the very URL that just died. Only the URL is
+                    // dropped, not the client: invalidateFormat also bars WEB_REMIX for half an
+                    // hour, and on iOS the fallbacks do not play for every listener, so one
+                    // dropped connection must not take the track's working client away.
                     formatCacheKey(item)?.let { key ->
-                        runCatching {
-                            if (neverPlayed && recoveryAttempts == 1) {
-                                streamRepository.expireFormat(key)
-                            } else {
-                                streamRepository.invalidateFormat(key)
-                            }
-                        }
+                        runCatching { streamRepository.expireFormat(key) }
                     }
                     val resolved =
                         try {
@@ -1211,13 +1225,14 @@ internal class AvPlayerMediaPlayer(
         if (tryRecover("failed to play to end")) return
         if (stopped || !_playWhenReady) return
         Logger.e("AvPlayer", "gave up after $recoveryAttempts retries for ${currentMediaItem?.mediaId}")
-        invalidateCurrentFormat()
+        expireCurrentFormat()
         reportFailure(null)
     }
 
-    private fun invalidateCurrentFormat() {
+    private fun expireCurrentFormat() {
         val key = formatCacheKey(currentMediaItem) ?: return
-        scope.launch { runCatching { streamRepository.invalidateFormat(key) } }
+        // Same reason as in tryRecover: a retry needs a fresh URL, not a banned WEB_REMIX.
+        scope.launch { runCatching { streamRepository.expireFormat(key) } }
     }
 
     private fun timeControlName(status: Long): String =
