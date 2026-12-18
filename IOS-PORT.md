@@ -261,7 +261,13 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
 - [x] Téléchargements hors ligne (`IosDownloadHandler`), lecture locale et réconciliation au
       lancement.
 - [ ] Sauvegarde/restauration, partage d'images.
-- [ ] Widget WidgetKit, CarPlay (optionnel, entitlement Apple).
+- [ ] Widget Now Playing : reprendre la PR #25 de Partvision après la publication de la v0.2.0
+      (rebaser sur `main`, reprendre les garde-fous de `fork/feature/ios-widgets` de Francisco :
+      pochette bornée, rechargements WidgetKit regroupés, expiration des snapshots, tests ;
+      compiler l'extension dans la CI, localiser les textes codés en dur, et valider l'IPA non
+      signée avec Sideloadly/AltStore sur un iPhone, y compris le repli si l'App Group est
+      indisponible).
+- [ ] CarPlay (optionnel, entitlement Apple).
 - [ ] Signature, icônes, TestFlight.
 
 Le moteur de téléchargement iOS vit dans `core/data/src/iosMain/.../IosDownloadHandler.kt` et

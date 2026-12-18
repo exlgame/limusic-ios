@@ -163,7 +163,13 @@ still being solved; the app code is the same.
 **v0.3 — native features**
 - [ ] Crossfade and loudness normalization through `AVAudioEngine`
 - [ ] Picture in picture and background video
-- [ ] Widget (WidgetKit), Siri/Shortcuts intents, CarPlay
+- [ ] **Now Playing widget — review PR [#25](https://github.com/exlgame/limusic-ios/pull/25) (Partvision)
+      after v0.2.0 is published**: rebase on `main`, fold in the safeguards from
+      `fork/feature/ios-widgets` (bounded artwork encoding, coalesced WidgetKit reloads, snapshot
+      expiry, snapshot tests), compile the widget extension in CI, move the hard-coded widget
+      strings to resources, and validate the unsigned IPA → Sideloadly/AltStore App Group path on
+      a device, including the graceful fallback when the App Group is unavailable
+- [ ] Siri/Shortcuts intents, CarPlay
 - [ ] Keychain for cookies and tokens, privacy manifest
 
 **Later**
