@@ -15,6 +15,7 @@ import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerInterface
 import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerListener
 import com.simohypers.limusic.domain.repository.StreamRepository
 import com.simohypers.limusic.logger.Logger
+import com.simohypers.limusic.logger.logSummary
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
 import kotlinx.coroutines.CoroutineScope
@@ -670,7 +671,7 @@ internal class AvPlayerMediaPlayer(
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
-                        Logger.e("AvPlayer", "resolve failed for ${item.mediaId}: ${t.message}")
+                        Logger.e("AvPlayer", "resolve failed for ${item.mediaId}: ${t.logSummary()}")
                         null
                     }
                 if (resolved == null) {
@@ -704,7 +705,7 @@ internal class AvPlayerMediaPlayer(
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
-                        Logger.w("AvPlayer", "pre-resolve failed for ${item.mediaId}: ${t.message}")
+                        Logger.w("AvPlayer", "pre-resolve failed for ${item.mediaId}: ${t.logSummary()}")
                     }
                 }
             }
@@ -1232,7 +1233,7 @@ internal class AvPlayerMediaPlayer(
                         } catch (c: CancellationException) {
                             throw c
                         } catch (t: Throwable) {
-                            Logger.e("AvPlayer", "recovery failed to resolve ${item.mediaId}: ${t.message}")
+                            Logger.e("AvPlayer", "recovery failed to resolve ${item.mediaId}: ${t.logSummary()}")
                             null
                         }
                     if (resolved == null) {

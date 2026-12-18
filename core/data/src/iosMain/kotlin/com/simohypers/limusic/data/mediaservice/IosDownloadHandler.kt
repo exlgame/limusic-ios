@@ -18,6 +18,7 @@ import com.simohypers.limusic.domain.mediaservice.handler.DownloadHandler
 import com.simohypers.limusic.domain.repository.SongRepository
 import com.simohypers.limusic.domain.repository.StreamRepository
 import com.simohypers.limusic.logger.Logger
+import com.simohypers.limusic.logger.logSummary
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.request.header
@@ -418,7 +419,7 @@ internal class IosDownloadHandler(
             val reason = PlaybackRefusals.reasonFor(videoId)
             if (reason != null) PlaybackRefusals.rememberDownloadRefusals(listOf(videoId))
             _queue.update { it.copy(failed = it.failed + 1, progress = 0f) }
-            Logger.e("Download", "failed for $videoId: ${t.message}")
+            Logger.e("Download", "failed for $videoId: ${t.logSummary()}")
         } finally {
             activeId = null
             active = false

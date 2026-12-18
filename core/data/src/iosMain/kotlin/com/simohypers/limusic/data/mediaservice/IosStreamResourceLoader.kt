@@ -4,6 +4,7 @@ package com.simohypers.limusic.data.mediaservice
 
 import com.simohypers.limusic.common.parseContentRange
 import com.simohypers.limusic.logger.Logger
+import com.simohypers.limusic.logger.logSummary
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.request.header
@@ -121,13 +122,14 @@ internal class IosStreamResourceLoader(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            Logger.w("AvPlayer", "stream range failed: ${t.message}")
+            val summary = t.logSummary()
+            Logger.w("AvPlayer", "stream range failed: $summary")
             if (!request.isCancelled()) {
                 request.finishLoadingWithError(
                     NSError.errorWithDomain(
                         NSURLErrorDomain,
                         NSURLErrorBadServerResponse,
-                        mapOf<Any?, Any?>(NSLocalizedDescriptionKey to (t.message ?: "stream range failed")),
+                        mapOf<Any?, Any?>(NSLocalizedDescriptionKey to summary),
                     ),
                 )
             }
