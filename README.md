@@ -24,7 +24,7 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 
 ---
 
-> **Status: v0.1.2, early preview.** The app runs, signs in to YouTube Music, browses, searches,
+> **Status: v0.2.0, early preview.** The app runs, signs in to YouTube Music, browses, searches,
 > plays audio in the background and drives the lock screen, Control Center and headset buttons.
 > Several Android features are stubbed out on purpose (see the table below); this is a real port,
 > not a mock-up, but treat it as a daily driver you can lose on a bad day.
@@ -37,6 +37,9 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 
 - **Ad-free playback** from YouTube's own streams, with the app open, in the background, or with
   the screen locked
+- **Long DJ sets and mixes** start almost immediately: a byte-range HLS playlist built from the
+  fMP4 header lets AVPlayer fetch just the init segment and the fragments around the playhead,
+  with a bounded 4 MiB range loader as fallback
 - **Lock screen, Control Center, AirPods and headset controls**: title, artist, album, artwork,
   queue position, play/pause, next/previous, 15-second skips, scrubbing, and correct behaviour on
   calls and Siri interruptions or when headphones are unplugged
@@ -135,20 +138,38 @@ still being solved; the app code is the same.
 - [x] A stall is detected on our own clock, not only through AVPlayer's notifications, and the
       track is reloaded at the same second from a freshly signed URL
 
-**v0.2 — polish and the missing conveniences**
+**v0.2 — downloads, routing and a proper equalizer**
 - [x] Download tracks for offline playback: the AAC stream the player already uses, written to
       `Documents/downloads/<videoId>.m4a` (`IosDownloadHandler`), played from disk by
       `AvPlayerMediaPlayer`; progress and pause come from the existing library header, and the
       library pass keeps the liked songs downloaded. Foreground only for now: iOS suspends the
       transfer when the app leaves, and an interrupted file starts over
+- [x] Every finished download gets a `<bytes>|<sha256>` receipt checked at launch; a truncated or
+      replaced file is dropped instead of played, and a file without a receipt is adopted. The
+      library stops at 4 GB, one track at 512 MB, and 512 MB always stay free on disk
+- [x] Ten-band equalizer with the stored AutoEq presets, preamp and a curve that follows the
+      slider: a portable C DSP on an `MTAudioProcessingTap`, re-attached to every `AVPlayerItem`
+- [x] AirPlay, Bluetooth and speaker routing from the player's output sheet, through Apple's route
+      picker
+- [x] Japanese lyrics romanized through `CFStringTokenizer` (contextual readings, not a table),
+      with the all-Han line rule and the Hepburn fixes shared with Android
+- [x] **Long mixes (60–200 MB AAC fMP4)** play through an HLS byte-range playlist built from the
+      stream's `ftyp`/`moov`/`sidx` header, served via `AVAssetResourceLoader`; if the header
+      cannot be parsed or the network drops, the bounded 4 MiB range loader takes over
 - [x] A smoke test in CI that launches the app in the Simulator and checks it composed
-- [x] `OSLog` diagnostics and crash reports
+- [x] `OSLog` diagnostics and crash reports; signed URLs, cookies and tokens are stripped from
+      both the on-device log files and the public unified log
 
 **v0.3 — native features**
-- [ ] Equalizer, crossfade and loudness normalization through `AVAudioEngine`
-- [x] AirPlay, Bluetooth and speaker routing through Apple's route picker
+- [ ] Crossfade and loudness normalization through `AVAudioEngine`
 - [ ] Picture in picture and background video
-- [ ] Widget (WidgetKit), Siri/Shortcuts intents, CarPlay
+- [ ] **Now Playing widget — review PR [#25](https://github.com/exlgame/limusic-ios/pull/25) (Partvision)
+      after v0.2.0 is published**: rebase on `main`, fold in the safeguards from
+      `fork/feature/ios-widgets` (bounded artwork encoding, coalesced WidgetKit reloads, snapshot
+      expiry, snapshot tests), compile the widget extension in CI, move the hard-coded widget
+      strings to resources, and validate the unsigned IPA → Sideloadly/AltStore App Group path on
+      a device, including the graceful fallback when the App Group is unavailable
+- [ ] Siri/Shortcuts intents, CarPlay
 - [ ] Keychain for cookies and tokens, privacy manifest
 
 **Later**
@@ -263,8 +284,9 @@ log stream --predicate 'subsystem == "com.simohypers.limusic"' --level debug
 ```
 
 Or open **Console.app**, select the phone, and filter on that subsystem. Signed URLs, cookies and
-tokens are stripped from these public entries; `app.log` keeps them and is the one to attach. On
-Windows or Linux, `idevicesyslog` from libimobiledevice reads the same stream. Signal-level crashes
+tokens are stripped from these public entries as well as from `app.log`/`error.log`, so the log
+files are safe to attach. On Windows or Linux, `idevicesyslog` from libimobiledevice reads the same
+stream. Signal-level crashes
 (segfault, watchdog kill, out of memory) do not run the exception hooks: `boot.log` is the trail
 there.
 
