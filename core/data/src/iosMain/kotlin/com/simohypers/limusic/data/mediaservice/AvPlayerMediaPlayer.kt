@@ -1,6 +1,7 @@
 package com.simohypers.limusic.data.mediaservice
 
 import com.simohypers.limusic.common.MERGING_DATA_TYPE
+import com.simohypers.limusic.common.withoutRangeParam
 import com.simohypers.limusic.data.download.IosDownloads
 import com.simohypers.limusic.domain.data.entities.NewFormatEntity
 import com.simohypers.limusic.domain.data.player.GenericCastState
@@ -61,6 +62,7 @@ import platform.AVFoundation.preventsDisplaySleepDuringVideoPlayback
 import platform.AVFoundation.rate
 import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import platform.AVFoundation.resourceLoader
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.status
 import platform.AVFoundation.timeControlStatus
@@ -76,6 +78,7 @@ import platform.Foundation.NSError
 import platform.Foundation.NSURL
 import platform.Foundation.NSValue
 import platform.darwin.NSObjectProtocol
+import platform.darwin.dispatch_get_main_queue
 import kotlin.math.roundToLong
 
 /**
@@ -137,7 +140,17 @@ private const val DURATION_SLACK_MS = 3_000L
 private data class ResolvedStream(
     val url: String,
     val durationMs: Long,
+    /** Declared file size, when known; lets the chunked loader answer range requests. */
+    val contentLength: Long = 0L,
+    val mimeType: String? = null,
 )
+
+/**
+ * Long progressive streams go through [IosStreamResourceLoader] so AVPlayer's byte requests become
+ * bounded 4 MiB ranges. Short songs never hit googlevideo's open-ended throttle and stay on the
+ * plain URL, keeping the common path untouched.
+ */
+private const val CHUNKED_STREAM_MIN_BYTES = 8L * 1024L * 1024L
 
 /**
  * AVPlayer backend for [MediaPlayerInterface].
@@ -167,6 +180,7 @@ internal class AvPlayerMediaPlayer(
     private var items = emptyList<GenericMediaItem>()
     private var index = -1
     private var playerItem: AVPlayerItem? = null
+    private var streamLoader: IosStreamResourceLoader? = null
     private var endObserver: NSObjectProtocol? = null
     private var failureObserver: NSObjectProtocol? = null
     private var stallObserver: NSObjectProtocol? = null
@@ -273,6 +287,7 @@ internal class AvPlayerMediaPlayer(
         playerItem = null
         detachItemObserver()
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
         player.pause()
         player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
         setState(PlayerConstants.STATE_IDLE)
@@ -405,6 +420,7 @@ internal class AvPlayerMediaPlayer(
         playerItem = null
         detachItemObserver()
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
         setState(PlayerConstants.STATE_IDLE)
         notifyTimeline()
     }
@@ -582,6 +598,7 @@ internal class AvPlayerMediaPlayer(
         }
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
         if (IosPlayback.player === player) IosPlayback.player = null
         items = emptyList()
         index = -1
@@ -617,6 +634,7 @@ internal class AvPlayerMediaPlayer(
         detachItemObserver()
         playerItem = null
         player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader()
 
         setState(PlayerConstants.STATE_BUFFERING)
         notifyLoading(true)
@@ -706,7 +724,7 @@ internal class AvPlayerMediaPlayer(
         val cachedUrl = cached?.audioUrl
         if (cached != null && cachedUrl != null && cached.expiredTime > now()) {
             Logger.d("AvPlayer", "cached stream for $videoId (itag ${cached.itag})")
-            return ResolvedStream(cachedUrl, cached.durationMs())
+            return ResolvedStream(cachedUrl, cached.durationMs(), cached.contentLength ?: 0L, cached.mimeType)
         }
 
         val fresh =
@@ -722,7 +740,12 @@ internal class AvPlayerMediaPlayer(
         // row holds the catalog length for the stream we just got. A live stream writes none, and
         // a row left by an earlier play is expired: neither may cap anything.
         val row = streamRepository.getNewFormat(videoId).firstOrNull()?.takeIf { it.expiredTime > now() }
-        return ResolvedStream(withoutRange(fresh), row?.durationMs() ?: 0L)
+        return ResolvedStream(
+            withoutRangeParam(fresh),
+            row?.durationMs() ?: 0L,
+            row?.contentLength ?: 0L,
+            row?.mimeType,
+        )
     }
 
     /** The catalog length of a format row, in milliseconds, or 0 when YouTube did not give one. */
@@ -735,13 +758,6 @@ internal class AvPlayerMediaPlayer(
         val bitsPerSecond = bitrate ?: 0
         return if (bytes > 0L && bitsPerSecond > 0) bytes * 8000L / bitsPerSecond else 0L
     }
-
-    /**
-     * `getStream` tailors its URL to ExoPlayer: a fixed `range=0-<size>` query keeps the byte
-     * window deterministic there. AVPlayer negotiates ranges through HTTP headers itself and the
-     * same query would pin it to that one window, so hand it the plain URL.
-     */
-    private fun withoutRange(url: String): String = url.substringBefore("&range=")
 
     /**
      * The row [resolveUri] caches a stream under: the audio id with any Android "Video" prefix
@@ -762,8 +778,9 @@ internal class AvPlayerMediaPlayer(
     ) {
         if (stopped || index != targetIndex || items.getOrNull(targetIndex)?.mediaId != item.mediaId) return
         val url = stream.url
+        val isHttp = url.startsWith("http://") || url.startsWith("https://")
         val nsUrl =
-            if (url.startsWith("http://") || url.startsWith("https://")) {
+            if (isHttp) {
                 NSURL.URLWithString(url)
             } else {
                 NSURL.fileURLWithPath(url)
@@ -774,11 +791,30 @@ internal class AvPlayerMediaPlayer(
         endHandled = false
 
         detachItemObserver()
-        val asset = AVURLAsset(uRL = nsUrl, options = null)
+        var newLoader: IosStreamResourceLoader? = null
+        val proxyUrl =
+            if (useChunkedStream(stream, isHttp)) {
+                streamProxyUrl(url)?.let { NSURL.URLWithString(it) }
+            } else {
+                null
+            }
+        val asset =
+            if (proxyUrl != null) {
+                val loader = IosStreamResourceLoader(url, stream.contentLength, stream.mimeType)
+                newLoader = loader
+                AVURLAsset(uRL = proxyUrl, options = null).also {
+                    it.resourceLoader.setDelegate(loader, dispatch_get_main_queue())
+                }
+            } else {
+                AVURLAsset(uRL = nsUrl, options = null)
+            }
         val newItem = AVPlayerItem(asset = asset)
         IosEqualizer.detach(playerItem)
         playerItem = newItem
+        val oldLoader = streamLoader
+        streamLoader = newLoader
         player.replaceCurrentItemWithPlayerItem(newItem)
+        oldLoader?.close()
         attachItemObserver(newItem)
         IosEqualizer.applyTo(newItem)
         // A reload starts a fresh watch window: the stall report belongs to the item we just left.
@@ -817,6 +853,33 @@ internal class AvPlayerMediaPlayer(
         } else {
             player.pause()
         }
+    }
+
+    /**
+     * Only long progressive audio needs the range proxy: shorter files come back at full speed
+     * from a plain GET, and an HLS manifest or a live stream has no byte length to range over.
+     */
+    private fun useChunkedStream(
+        stream: ResolvedStream,
+        isHttp: Boolean,
+    ): Boolean {
+        val type = stream.mimeType ?: return false
+        if (type.contains("mpegurl", ignoreCase = true)) return false
+        return isHttp &&
+            type.startsWith("audio/") &&
+            stream.contentLength > CHUNKED_STREAM_MIN_BYTES
+    }
+
+    /** Routes the asset through [IosStreamResourceLoader] by giving it a scheme only it answers. */
+    private fun streamProxyUrl(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        return "$STREAM_PROXY_SCHEME://${url.substring(schemeEnd + 3)}"
+    }
+
+    private fun releaseStreamLoader() {
+        streamLoader?.close()
+        streamLoader = null
     }
 
     private fun failLoad(
@@ -1005,13 +1068,23 @@ internal class AvPlayerMediaPlayer(
         // Sound is wanted, the item is loaded, and the clock has stopped short of the end: that
         // is the "song stops halfway" state. AVPlayer waits instead of failing, so reload the
         // item at the same second with a freshly signed URL. An item that never started gets the
-        // longer [STARTUP_STALL_AFTER_MS] window: buffering is not a dead stream.
-        val stalled =
+        // longer [STARTUP_STALL_AFTER_MS] window: buffering is not a dead stream. An item still
+        // `Unknown` past that window never got its first response either; without this it would
+        // sit in `waiting` forever because neither READY nor the duration-based check applies.
+        val startupStuck =
             _playWhenReady &&
-                item.status == AVPlayerItemStatusReadyToPlay &&
-                lastDuration > 0L &&
-                position < lastDuration - STALL_MIN_REMAINING_MS &&
-                sinceProgressMs >= stallWindowMs
+                item.status != AVPlayerItemStatusReadyToPlay &&
+                !itemHasPlayed &&
+                sinceProgressMs >= STARTUP_STALL_AFTER_MS
+        val stalled =
+            startupStuck ||
+                (
+                    _playWhenReady &&
+                        item.status == AVPlayerItemStatusReadyToPlay &&
+                        lastDuration > 0L &&
+                        position < lastDuration - STALL_MIN_REMAINING_MS &&
+                        sinceProgressMs >= stallWindowMs
+                )
         if (stalled) {
             healthyMark = null
             if (recoveryAttempts < MAX_STALL_RECOVERIES) {
@@ -1202,5 +1275,6 @@ internal class AvPlayerMediaPlayer(
     private companion object {
         const val SEEK_STEP_MS = 10_000L
         const val PREV_REWIND_MS = 3_000L
+        const val STREAM_PROXY_SCHEME = "limusic-stream"
     }
 }
