@@ -17,8 +17,10 @@ class DSPTests(unittest.TestCase):
         cls.lib=c.CDLL(str(path))
         for name in ('LiEQCreate',): getattr(cls.lib,name).restype=c.c_void_p
         cls.lib.LiEQConfigure.argtypes=[c.c_void_p,c.POINTER(c.c_double),c.c_double]
+        cls.lib.LiEQSetLoudness.argtypes=[c.c_void_p,c.c_double]
         cls.lib.LiEQPrepare.argtypes=[c.c_void_p,c.c_double,c.c_uint]
         cls.lib.LiEQSample.argtypes=[c.c_void_p,c.c_float,c.c_uint]; cls.lib.LiEQSample.restype=c.c_float
+        cls.lib.LiEQProcessFrame.argtypes=[c.c_void_p,c.POINTER(c.c_float),c.c_uint]
         for name in ('LiEQReset','LiEQRelease','LiEQBeginBuffer','LiEQStatus'):
             getattr(cls.lib,name).argtypes=[c.c_void_p]
     @classmethod
@@ -73,5 +75,50 @@ class DSPTests(unittest.TestCase):
             a=self.lib.LiEQSample(self.dsp,0.2,0); b=self.lib.LiEQSample(self.dsp,0.2,1)
             self.assertAlmostEqual(a,b,places=6)
         self.assertAlmostEqual(a,0.2*10**(-6/20),places=5)
+
+    def process_frame(self,values):
+        frame=(c.c_float*len(values))(*values)
+        self.lib.LiEQProcessFrame(self.dsp,frame,len(values))
+        return list(frame)
+    def set_loudness(self,gain):
+        self.lib.LiEQSetLoudness(self.dsp,gain)
+    def test_loudness_gain_turns_song_down_or_passes_through(self):
+        self.configure(channels=2)
+        self.set_loudness(0.5); self.lib.LiEQBeginBuffer(self.dsp)
+        out=self.process_frame([0.2,-0.4])
+        self.assertAlmostEqual(out[0],0.1,places=5); self.assertAlmostEqual(out[1],-0.2,places=5)
+        self.set_loudness(0.0); self.lib.LiEQBeginBuffer(self.dsp)
+        out=self.process_frame([0.2,-0.4])
+        self.assertEqual(out,[0.0,0.0])
+        self.set_loudness(1.0); self.lib.LiEQBeginBuffer(self.dsp)
+        out=self.process_frame([0.2,-0.4])
+        self.assertAlmostEqual(out[0],0.2,places=6); self.assertAlmostEqual(out[1],-0.4,places=6)
+    def test_loudness_gain_ignores_invalid_and_clamps_large_values(self):
+        self.configure(channels=1)
+        for gain in (float('nan'), -2.0):
+            self.set_loudness(gain); self.lib.LiEQBeginBuffer(self.dsp)
+            self.assertAlmostEqual(self.process_frame([0.25])[0],0.25,places=6)
+        self.set_loudness(100.0); self.lib.LiEQBeginBuffer(self.dsp)
+        self.assertAlmostEqual(self.process_frame([0.1])[0],0.8,places=5)
+    def test_limiter_attacks_instantly_limits_shared_and_releases_slowly(self):
+        self.configure(channels=2)
+        self.set_loudness(2.0); self.lib.LiEQBeginBuffer(self.dsp)
+        # Peak 0.9 * 2 = 1.8: instantly brought to full scale, both channels held together even
+        # though only the right one is loud.
+        out=self.process_frame([0.05,0.9])
+        self.assertAlmostEqual(out[1],1.0,places=5)
+        # With one shared reduction the quiet left side is 0.05 * 2 * (1/1.8), not 0.1.
+        self.assertAlmostEqual(out[0],0.05*2/1.8,places=4)
+        # The release is 0.1 s: one quiet frame later the reduction is still nearly all there.
+        out=self.process_frame([0.1,-0.1])
+        self.assertAlmostEqual(out[0],out[1]*-1,places=6)
+        self.assertGreater(out[0],0.11); self.assertLess(out[0],0.12)
+        # After ~0.4 s of quiet frames the reduction has decayed to almost none.
+        for _ in range(20000): out=self.process_frame([0.1,-0.1])
+        self.assertGreater(out[0],0.19); self.assertLess(out[0],0.2)
+        # Turn-down (gain <= 1) does not touch the limiter or clip.
+        self.set_loudness(0.5); self.lib.LiEQBeginBuffer(self.dsp)
+        out=self.process_frame([0.4,-0.4])
+        self.assertAlmostEqual(out[0],0.2,places=5)
 
 if __name__=='__main__': unittest.main()

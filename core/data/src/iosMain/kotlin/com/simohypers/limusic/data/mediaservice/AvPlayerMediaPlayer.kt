@@ -1,16 +1,27 @@
 package com.simohypers.limusic.data.mediaservice
 
+import com.simohypers.limusic.common.CROSSFADE_STEP_MS
 import com.simohypers.limusic.common.MERGING_DATA_TYPE
+import com.simohypers.limusic.common.crossfadeBoundedMs
+import com.simohypers.limusic.common.crossfadeEligible
+import com.simohypers.limusic.common.crossfadeFadeDueMs
+import com.simohypers.limusic.common.crossfadeSkipsAlbumTransition
+import com.simohypers.limusic.common.crossfadeStepCount
+import com.simohypers.limusic.common.linearCrossfadeGains
+import com.simohypers.limusic.common.loudnessGain
+import com.simohypers.limusic.common.nextCrossfadeIndex
 import com.simohypers.limusic.common.withoutRangeParam
 import com.simohypers.limusic.data.download.IosDownloads
 import com.simohypers.limusic.domain.data.entities.NewFormatEntity
 import com.simohypers.limusic.domain.data.player.GenericCastState
 import com.simohypers.limusic.domain.data.player.GenericMediaItem
 import com.simohypers.limusic.domain.data.player.GenericPlaybackParameters
+import com.simohypers.limusic.domain.data.player.LiveStreamRegistry
 import com.simohypers.limusic.domain.data.player.PlayerConstants
 import com.simohypers.limusic.domain.data.player.PlayerError
 import com.simohypers.limusic.domain.extension.now
 import com.simohypers.limusic.domain.manager.DataStoreManager
+import com.simohypers.limusic.domain.manager.DataStoreManager.Values.TRUE
 import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerInterface
 import com.simohypers.limusic.domain.mediaservice.player.MediaPlayerListener
 import com.simohypers.limusic.domain.repository.StreamRepository
@@ -154,7 +165,50 @@ private data class ResolvedStream(
     val mimeType: String? = null,
     /** Byte-range HLS manifest for a long progressive fMP4; null keeps the plain or range path. */
     val hlsPlaylist: String? = null,
+    /** YouTube's loudness for the format row, feeding volume stabilization when it is on. */
+    val loudnessDb: Float? = null,
 )
+
+/** A built asset and the loaders answering for its custom scheme, ready to attach to a player. */
+private class BuiltAsset(
+    val item: AVPlayerItem,
+    val streamLoader: IosStreamResourceLoader?,
+    val playlistLoader: IosHlsPlaylistLoader?,
+)
+
+/** Per-player state: the active deck, the preloaded incoming deck and the fading-out one. */
+private class Deck {
+    val player =
+        AVPlayer().apply {
+            automaticallyWaitsToMinimizeStalling = true
+            preventsDisplaySleepDuringVideoPlayback = false
+        }
+
+    var timeObserver: Any? = null
+    var item: AVPlayerItem? = null
+    var streamLoader: IosStreamResourceLoader? = null
+    var playlistLoader: IosHlsPlaylistLoader? = null
+    var stream: ResolvedStream? = null
+
+    var endObserver: NSObjectProtocol? = null
+    var failureObserver: NSObjectProtocol? = null
+    var stallObserver: NSObjectProtocol? = null
+
+    var expectedDurationMs = 0L
+    var endHandled = false
+    var durationMismatchLogged = false
+    var reportedFailure = false
+    var recoveryAttempts = 0
+    var stallReported = false
+    var lastTimeControlStatus: Long = -1L
+    var progressPositionMs = 0L
+    var progressMark: TimeMark = TimeSource.Monotonic.markNow()
+    var healthyMark: TimeMark? = null
+    var itemHasPlayed = false
+    var itemReady = false
+    var lastDuration = 0L
+    var lastBufferedPosition = 0L
+}
 
 /**
  * Long progressive streams start through an HLS byte-range playlist built from their fMP4 index so
@@ -177,10 +231,6 @@ internal class AvPlayerMediaPlayer(
     private val streamRepository: StreamRepository,
     private val dataStoreManager: DataStoreManager,
 ) : MediaPlayerInterface {
-    private val player = AVPlayer().apply {
-        automaticallyWaitsToMinimizeStalling = true
-        preventsDisplaySleepDuringVideoPlayback = false
-    }
     private val listeners = mutableListOf<MediaPlayerListener>()
 
     // The handler calls into the player from the main thread and AVPlayer wants its item swapped
@@ -191,52 +241,35 @@ internal class AvPlayerMediaPlayer(
 
     private var items = emptyList<GenericMediaItem>()
     private var index = -1
-    private var playerItem: AVPlayerItem? = null
-    private var streamLoader: IosStreamResourceLoader? = null
-    private var playlistLoader: IosHlsPlaylistLoader? = null
+
+    /**
+     * The deck currently driving playback. A crossfade swaps this to the preloaded incoming deck
+     * at the start of the fade, so every position, duration and listener callback already belongs
+     * to the new track while the old one fades out on [fadingOut].
+     */
+    private var active: Deck = Deck()
+    private var fadingOut: Deck? = null
+    private var preloaded: Deck? = null
+    private var preloadJob: Job? = null
+    private var preloadIndex = -1
+    private var preloadMediaId: String? = null
+    private var crossfadeJob: Job? = null
+    private var isCrossfading = false
+    private var fadeProgress = 0f
+
+    private var crossfadeEnabled = false
+    private var crossfadeDurationMs = 5_000L
+    private var skipCrossfadeInAlbum = false
+    private var normalizeVolume = false
+
     private var hlsSession = 0L
-    private var endObserver: NSObjectProtocol? = null
-    private var failureObserver: NSObjectProtocol? = null
-    private var stallObserver: NSObjectProtocol? = null
-    private var timeObserver: Any? = null
     private var watchdogJob: Job? = null
 
     private var currentState = PlayerConstants.STATE_IDLE
     private var lastIsPlaying = false
     private var lastLoading = false
-    private var lastBufferedPosition = 0L
-    private var lastDuration = 0L
-
-    /** The catalog length of the current track, or 0 when it is unknown. */
-    private var expectedDurationMs = 0L
-
-    /** Guards [onEnded] against firing twice on the same item. */
-    private var endHandled = false
-
-    /** Whether the duration mismatch has been logged for the current item. */
-    private var durationMismatchLogged = false
 
     private var stopped = false
-    private var reportedFailure = false
-
-    /** Reloads already tried for the current item, and whether the last one was reported. */
-    private var recoveryAttempts = 0
-    private var stallReported = false
-    private var lastTimeControlStatus: Long = -1L
-
-    /** Last position the clock actually reached, with the wall-clock mark when it did. */
-    private var progressPositionMs = 0L
-    private var progressMark = TimeSource.Monotonic.markNow()
-    private var healthyMark: TimeMark? = null
-
-    /**
-     * Whether the current item has produced sound at all. A new item starts at 0 ms and stays
-     * there while it buffers, which is not a stall; only an item that played and then stopped is.
-     */
-    private var itemHasPlayed = false
-
-    /** Whether the current item has reached READY, so its loading time is not counted as a stall. */
-    private var itemReady = false
 
     /** Where the track should start once its URL is resolved; also holds a seek made meanwhile. */
     private var pendingPositionMs = 0L
@@ -255,10 +288,7 @@ internal class AvPlayerMediaPlayer(
         // Playback, not ambient: otherwise the silent switch mutes the app, like Media3 does not.
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
         AVAudioSession.sharedInstance().setActive(true, error = null)
-        timeObserver =
-            player.addPeriodicTimeObserverForInterval(CMTimeMakeWithSeconds(0.5, 600), null) {
-                tick()
-            }
+        attachTimeObserver(active)
         // AVPlayer's time observer stops firing when the time stops moving: exactly the state
         // the stall detector is looking for. Keep a timer that does not depend on playback.
         watchdogJob =
@@ -268,7 +298,40 @@ internal class AvPlayerMediaPlayer(
                     tick()
                 }
             }
-        IosPlayback.player = player
+        IosPlayback.player = active.player
+        scope.launch {
+            dataStoreManager.crossfadeEnabled.collect { enabled ->
+                val value = enabled == TRUE
+                if (crossfadeEnabled == value) return@collect
+                crossfadeEnabled = value
+                Logger.d("AvPlayer", "Crossfade enabled: $value")
+                onCrossfadeSettingsChanged()
+            }
+        }
+        scope.launch {
+            dataStoreManager.crossfadeDuration.collect { duration ->
+                crossfadeDurationMs = duration.toLong().coerceIn(1_000L, 10_000L)
+                Logger.d("AvPlayer", "Crossfade duration: $crossfadeDurationMs ms")
+            }
+        }
+        scope.launch {
+            dataStoreManager.crossfadeSkipAlbum.collect { enabled ->
+                val value = enabled == TRUE
+                if (skipCrossfadeInAlbum == value) return@collect
+                skipCrossfadeInAlbum = value
+                Logger.d("AvPlayer", "Skip crossfade inside album: $value")
+                onCrossfadeSettingsChanged()
+            }
+        }
+        scope.launch {
+            dataStoreManager.normalizeVolume.collect { enabled ->
+                val value = enabled == TRUE
+                if (normalizeVolume == value) return@collect
+                normalizeVolume = value
+                Logger.d("AvPlayer", "Normalize volume: $value")
+                applyEffectsToAllDecks()
+            }
+        }
     }
 
     // ---------------------------------------------------------------- playback control
@@ -276,59 +339,62 @@ internal class AvPlayerMediaPlayer(
     override fun play() {
         _playWhenReady = true
         stopped = false
-        recoveryAttempts = 0
-        stallReported = false
-        endHandled = false
-        progressPositionMs = currentPosition
-        progressMark = TimeSource.Monotonic.markNow()
-        healthyMark = null
+        active.recoveryAttempts = 0
+        active.stallReported = false
+        active.endHandled = false
+        active.progressPositionMs = currentPosition
+        active.progressMark = TimeSource.Monotonic.markNow()
+        active.healthyMark = null
         Logger.i("AvPlayer", "play at ${currentPosition}ms")
-        player.play()
+        active.player.play()
         applyRate()
         tick()
     }
 
     override fun pause() {
+        cancelFade()
         _playWhenReady = false
         Logger.i("AvPlayer", "pause at ${currentPosition}ms")
-        player.pause()
+        active.player.pause()
         tick()
     }
 
     override fun stop() {
+        cancelFade(allowPreload = false)
+        cancelPreload()
         _playWhenReady = false
         stopped = true
         pendingPositionMs = 0L
         resolveJob?.cancel()
-        IosEqualizer.detach(playerItem)
-        playerItem = null
-        detachItemObserver()
-        player.replaceCurrentItemWithPlayerItem(null)
-        releaseStreamLoader()
-        player.pause()
-        player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
+        clearActiveItem()
+        active.player.pause()
+        active.player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
         setState(PlayerConstants.STATE_IDLE)
         notifyIsPlaying(false)
         notifyLoading(false)
     }
 
     override fun seekTo(positionMs: Long) {
+        // A fade in progress belongs to the incoming track, which is already active: cut the old
+        // one before moving the playhead so the ramp cannot write over the seek.
+        cancelFade()
         // A seek is deliberate progress, not a stall: restart the watchdog window from here.
         // Never land past the catalog end, even if the caller used the item's inflated length.
-        val target = if (expectedDurationMs > 0L) positionMs.coerceIn(0L, expectedDurationMs) else positionMs
-        progressPositionMs = target
-        progressMark = TimeSource.Monotonic.markNow()
-        stallReported = false
-        endHandled = false
-        healthyMark = null
-        if (playerItem == null) {
+        val deck = active
+        val target = if (deck.expectedDurationMs > 0L) positionMs.coerceIn(0L, deck.expectedDurationMs) else positionMs
+        deck.progressPositionMs = target
+        deck.progressMark = TimeSource.Monotonic.markNow()
+        deck.stallReported = false
+        deck.endHandled = false
+        deck.healthyMark = null
+        if (deck.item == null) {
             // Still resolving: remember it, playResolved starts there.
             pendingPositionMs = target
             lastKnownPositionMs = target
             notifySeeked(target)
             return
         }
-        player.seekToTime(
+        deck.player.seekToTime(
             CMTimeMakeWithSeconds(target / 1000.0, 600),
             toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
             toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
@@ -384,6 +450,7 @@ internal class AvPlayerMediaPlayer(
     override fun addMediaItem(mediaItem: GenericMediaItem) {
         items = items + mediaItem
         notifyTimeline()
+        schedulePreloadNext()
     }
 
     override fun addMediaItem(
@@ -394,6 +461,7 @@ internal class AvPlayerMediaPlayer(
         items = items.toMutableList().apply { add(at, mediaItem) }
         if (at <= this.index) this.index++
         notifyTimeline()
+        schedulePreloadNext()
     }
 
     override fun removeMediaItem(index: Int) {
@@ -408,6 +476,7 @@ internal class AvPlayerMediaPlayer(
             index < this.index -> this.index--
         }
         notifyTimeline()
+        schedulePreloadNext()
     }
 
     override fun moveMediaItem(
@@ -427,17 +496,18 @@ internal class AvPlayerMediaPlayer(
                 else -> index
             }
         notifyTimeline()
+        schedulePreloadNext()
     }
 
     override fun clearMediaItems() {
+        cancelFade(allowPreload = false)
+        cancelPreload()
         resolveJob?.cancel()
+        preResolveJob?.cancel()
         pendingPositionMs = 0L
         items = emptyList()
         index = -1
-        playerItem = null
-        detachItemObserver()
-        player.replaceCurrentItemWithPlayerItem(null)
-        releaseStreamLoader()
+        clearActiveItem()
         setState(PlayerConstants.STATE_IDLE)
         notifyTimeline()
     }
@@ -461,9 +531,10 @@ internal class AvPlayerMediaPlayer(
         if (same) {
             // The playing item stays; only the order around it changed.
             if (playWhenReady != null) {
-                if (playWhenReady) player.play() else player.pause()
+                if (playWhenReady) play() else pause()
             }
             notifyTimeline()
+            schedulePreloadNext()
         } else {
             load(target, startPositionMs, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
         }
@@ -479,6 +550,7 @@ internal class AvPlayerMediaPlayer(
             load(index, currentPosition, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
         }
         notifyTimeline()
+        schedulePreloadNext()
     }
 
     override fun getMediaItemAt(index: Int): GenericMediaItem? = items.getOrNull(index)
@@ -491,25 +563,29 @@ internal class AvPlayerMediaPlayer(
     // ---------------------------------------------------------------- state
 
     override val isPlaying: Boolean
-        get() = player.timeControlStatus == AVPlayerTimeControlStatusPlaying
+        get() = active.player.timeControlStatus == AVPlayerTimeControlStatusPlaying
 
     override val currentPosition: Long
         get() {
-            val seconds = CMTimeGetSeconds(player.currentTime())
+            val deck = active
+            val seconds = CMTimeGetSeconds(deck.player.currentTime())
             val position = if (seconds.isFinite() && seconds >= 0.0) (seconds * 1000).roundToLong() else 0L
             // Past the real end the clock of a mis-declared item keeps running; never report a
             // position the track cannot have.
-            return if (expectedDurationMs > 0L) position.coerceAtMost(expectedDurationMs) else position
+            return if (deck.expectedDurationMs > 0L) position.coerceAtMost(deck.expectedDurationMs) else position
         }
 
     override val duration: Long
-        get() = lastDuration
+        get() = active.lastDuration
 
     override val bufferedPosition: Long
-        get() = lastBufferedPosition
+        get() = active.lastBufferedPosition
 
     override val bufferedPercentage: Int
-        get() = if (lastDuration <= 0L) 0 else (lastBufferedPosition * 100 / lastDuration).toInt().coerceIn(0, 100)
+        get() {
+            val deck = active
+            return if (deck.lastDuration <= 0L) 0 else (deck.lastBufferedPosition * 100 / deck.lastDuration).toInt().coerceIn(0, 100)
+        }
 
     override val currentMediaItem: GenericMediaItem?
         get() = items.getOrNull(index)
@@ -544,6 +620,7 @@ internal class AvPlayerMediaPlayer(
             if (field == value) return
             field = value
             listeners.toList().forEach { it.onRepeatModeChanged(value) }
+            schedulePreloadNext()
         }
 
     override var playWhenReady: Boolean
@@ -578,7 +655,19 @@ internal class AvPlayerMediaPlayer(
         }
 
     override var crossfadeSuppressed: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            onCrossfadeSettingsChanged()
+        }
+
     override var albumTrackIds: Set<String> = emptySet()
+        set(value) {
+            if (field == value) return
+            field = value
+            onCrossfadeSettingsChanged()
+        }
+
     override var skipSilenceEnabled: Boolean = false
 
     override fun setEqualizer(
@@ -587,8 +676,9 @@ internal class AvPlayerMediaPlayer(
     ) {
         IosEqualizer.settings(bandsDb, preampDb)
         // The handler emits the stored curve at startup and on every change, including while a
-        // track plays: re-attaching is what makes the slider audible without a restart.
-        IosEqualizer.applyTo(playerItem)
+        // track plays: re-attaching is what makes the slider audible without a restart. The
+        // fading-out and preloaded decks carry the same curve so the next join does not jump.
+        applyEffectsToAllDecks()
     }
 
     // ---------------------------------------------------------------- listeners
@@ -602,21 +692,19 @@ internal class AvPlayerMediaPlayer(
     }
 
     override fun release() {
-        detachItemObserver()
-        IosEqualizer.detach(playerItem)
-        playerItem = null
+        cancelFade(allowPreload = false)
+        cancelPreload()
         resolveJob?.cancel()
         preResolveJob?.cancel()
         watchdogJob?.cancel()
         watchdogJob = null
-        timeObserver?.let {
-            player.removeTimeObserver(it)
-            timeObserver = null
+        clearActiveItem()
+        active.timeObserver?.let {
+            active.player.removeTimeObserver(it)
+            active.timeObserver = null
         }
-        player.pause()
-        player.replaceCurrentItemWithPlayerItem(null)
-        releaseStreamLoader()
-        if (IosPlayback.player === player) IosPlayback.player = null
+        active.player.pause()
+        if (IosPlayback.player === active.player) IosPlayback.player = null
         items = emptyList()
         index = -1
         listeners.clear()
@@ -632,28 +720,31 @@ internal class AvPlayerMediaPlayer(
         reason: Int,
     ) {
         val item = items.getOrNull(newIndex) ?: return
+        cancelFade(allowPreload = false)
+        cancelPreload()
+        val deck = active
         index = newIndex
         stopped = false
-        reportedFailure = false
-        recoveryAttempts = 0
-        stallReported = false
-        endHandled = false
-        expectedDurationMs = 0L
-        durationMismatchLogged = false
-        lastDuration = 0L
-        progressPositionMs = positionMs
-        progressMark = TimeSource.Monotonic.markNow()
-        healthyMark = null
-        itemReady = false
-        itemHasPlayed = false
+        deck.reportedFailure = false
+        deck.recoveryAttempts = 0
+        deck.stallReported = false
+        deck.endHandled = false
+        deck.expectedDurationMs = 0L
+        deck.durationMismatchLogged = false
+        deck.lastDuration = 0L
+        deck.lastBufferedPosition = 0L
+        deck.progressPositionMs = positionMs
+        deck.progressMark = TimeSource.Monotonic.markNow()
+        deck.healthyMark = null
+        deck.itemReady = false
+        deck.itemHasPlayed = false
+        deck.lastTimeControlStatus = -1L
+        deck.stream = null
         _playWhenReady = play
         pendingPositionMs = positionMs
         lastKnownPositionMs = positionMs
         resolveJob?.cancel()
-        detachItemObserver()
-        playerItem = null
-        player.replaceCurrentItemWithPlayerItem(null)
-        releaseStreamLoader()
+        clearActiveItem()
 
         setState(PlayerConstants.STATE_BUFFERING)
         notifyLoading(true)
@@ -737,14 +828,14 @@ internal class AvPlayerMediaPlayer(
         val local = IosDownloads.fileFor(videoId)
         if (local != null) {
             Logger.i("AvPlayer", "local file for $videoId")
-            return ResolvedStream(local, cached?.durationMs() ?: 0L)
+            return ResolvedStream(local, cached?.durationMs() ?: 0L, loudnessDb = cached?.loudnessDb)
         }
 
         val cachedUrl = cached?.audioUrl
         if (cached != null && cachedUrl != null && cached.expiredTime > now()) {
             Logger.d("AvPlayer", "cached stream for $videoId (itag ${cached.itag})")
             return prepareHls(
-                ResolvedStream(cachedUrl, cached.durationMs(), cached.contentLength ?: 0L, cached.mimeType),
+                ResolvedStream(cachedUrl, cached.durationMs(), cached.contentLength ?: 0L, cached.mimeType, loudnessDb = cached.loudnessDb),
             )
         }
 
@@ -767,6 +858,7 @@ internal class AvPlayerMediaPlayer(
                 row?.durationMs() ?: 0L,
                 row?.contentLength ?: 0L,
                 row?.mimeType,
+                loudnessDb = row?.loudnessDb,
             ),
         )
     }
@@ -816,6 +908,67 @@ internal class AvPlayerMediaPlayer(
         stream: ResolvedStream,
     ) {
         if (stopped || index != targetIndex || items.getOrNull(targetIndex)?.mediaId != item.mediaId) return
+        val deck = active
+        val built = buildAsset(stream) ?: return
+        deck.expectedDurationMs =
+            if (stream.durationMs > 0L) stream.durationMs else deck.expectedDurationMs
+        deck.endHandled = false
+        deck.stream = stream
+
+        detachItemObserver(deck)
+        IosEqualizer.detach(deck.item)
+        val oldLoader = deck.streamLoader
+        deck.item = built.item
+        deck.streamLoader = built.streamLoader
+        deck.playlistLoader = built.playlistLoader
+        deck.player.replaceCurrentItemWithPlayerItem(built.item)
+        oldLoader?.close()
+        attachItemObserver(deck, built.item)
+        applyEffectsToDeck(deck)
+        // A reload starts a fresh watch window: the stall report belongs to the item we just left.
+        // recoveryAttempts is deliberately kept so a track that keeps dying still stops after 3 tries.
+        deck.stallReported = false
+        deck.progressPositionMs = pendingPositionMs
+        deck.progressMark = TimeSource.Monotonic.markNow()
+        deck.healthyMark = null
+        deck.itemReady = false
+        deck.itemHasPlayed = false
+        deck.reportedFailure = false
+        deck.lastTimeControlStatus = -1L
+        deck.lastBufferedPosition = 0L
+
+        // A position saved while the item declared twice its length can sit past the real end.
+        // Clamp it to the catalog length, and restart at 0 when it lands in the last seconds.
+        val startMs =
+            if (deck.expectedDurationMs > 0L && pendingPositionMs >= deck.expectedDurationMs - 2_000L) {
+                if (pendingPositionMs > 2_000L) 0L else pendingPositionMs
+            } else {
+                pendingPositionMs
+            }
+        if (startMs != pendingPositionMs) {
+            Logger.i("AvPlayer", "resume at ${pendingPositionMs}ms is past ${deck.expectedDurationMs}ms, starting at ${startMs}ms")
+            pendingPositionMs = startMs
+            lastKnownPositionMs = startMs
+        }
+        if (startMs > 0L) {
+            deck.player.seekToTime(
+                CMTimeMakeWithSeconds(startMs / 1000.0, 600),
+                toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
+                toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
+            )
+            lastKnownPositionMs = startMs
+        }
+        if (_playWhenReady) {
+            deck.player.play()
+            applyRate()
+        } else {
+            deck.player.pause()
+        }
+        schedulePreloadNext()
+    }
+
+    /** Builds the AVPlayerItem and its custom-scheme loaders for [stream]. */
+    private fun buildAsset(stream: ResolvedStream): BuiltAsset? {
         val url = stream.url
         val isHttp = url.startsWith("http://") || url.startsWith("https://")
         val nsUrl =
@@ -823,13 +976,7 @@ internal class AvPlayerMediaPlayer(
                 NSURL.URLWithString(url)
             } else {
                 NSURL.fileURLWithPath(url)
-            } ?: return
-
-        expectedDurationMs =
-            if (stream.durationMs > 0L) stream.durationMs else expectedDurationMs
-        endHandled = false
-
-        detachItemObserver()
+            } ?: return null
         var newLoader: IosStreamResourceLoader? = null
         var newPlaylistLoader: IosHlsPlaylistLoader? = null
         val playlist = stream.hlsPlaylist?.takeIf { isHttp }
@@ -856,53 +1003,7 @@ internal class AvPlayerMediaPlayer(
             } else {
                 AVURLAsset(uRL = nsUrl, options = null)
             }
-        val newItem = AVPlayerItem(asset = asset)
-        IosEqualizer.detach(playerItem)
-        playerItem = newItem
-        val oldLoader = streamLoader
-        streamLoader = newLoader
-        playlistLoader = newPlaylistLoader
-        player.replaceCurrentItemWithPlayerItem(newItem)
-        oldLoader?.close()
-        attachItemObserver(newItem)
-        IosEqualizer.applyTo(newItem)
-        // A reload starts a fresh watch window: the stall report belongs to the item we just left.
-        // recoveryAttempts is deliberately kept so a track that keeps dying still stops after 3 tries.
-        stallReported = false
-        progressPositionMs = pendingPositionMs
-        progressMark = TimeSource.Monotonic.markNow()
-        healthyMark = null
-        itemReady = false
-        itemHasPlayed = false
-        reportedFailure = false
-
-        // A position saved while the item declared twice its length can sit past the real end.
-        // Clamp it to the catalog length, and restart at 0 when it lands in the last seconds.
-        val startMs =
-            if (expectedDurationMs > 0L && pendingPositionMs >= expectedDurationMs - 2_000L) {
-                if (pendingPositionMs > 2_000L) 0L else pendingPositionMs
-            } else {
-                pendingPositionMs
-            }
-        if (startMs != pendingPositionMs) {
-            Logger.i("AvPlayer", "resume at ${pendingPositionMs}ms is past ${expectedDurationMs}ms, starting at ${startMs}ms")
-            pendingPositionMs = startMs
-            lastKnownPositionMs = startMs
-        }
-        if (startMs > 0L) {
-            player.seekToTime(
-                CMTimeMakeWithSeconds(startMs / 1000.0, 600),
-                toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
-                toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
-            )
-            lastKnownPositionMs = startMs
-        }
-        if (_playWhenReady) {
-            player.play()
-            applyRate()
-        } else {
-            player.pause()
-        }
+        return BuiltAsset(AVPlayerItem(asset = asset), newLoader, newPlaylistLoader)
     }
 
     /**
@@ -936,16 +1037,321 @@ internal class AvPlayerMediaPlayer(
         return "$HLS_PROXY_SCHEME://stream/$hlsSession/stream.m3u8"
     }
 
-    private fun releaseStreamLoader() {
-        streamLoader?.close()
-        streamLoader = null
-        playlistLoader = null
+    private fun attachTimeObserver(deck: Deck) {
+        deck.timeObserver =
+            deck.player.addPeriodicTimeObserverForInterval(CMTimeMakeWithSeconds(0.5, 600), null) {
+                if (active === deck) tick()
+            }
+    }
+
+    private fun newDeck(): Deck {
+        val deck = Deck()
+        attachTimeObserver(deck)
+        return deck
+    }
+
+    private fun releaseStreamLoader(deck: Deck) {
+        deck.streamLoader?.close()
+        deck.streamLoader = null
+        deck.playlistLoader = null
+    }
+
+    private fun clearActiveItem() {
+        val deck = active
+        detachItemObserver(deck)
+        IosEqualizer.detach(deck.item)
+        deck.item = null
+        deck.stream = null
+        deck.player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader(deck)
+    }
+
+    /** Stops a deck for good: its player, observers, equalizer mix and loaders all go. */
+    private fun destroyDeck(deck: Deck) {
+        deck.player.pause()
+        detachItemObserver(deck)
+        IosEqualizer.detach(deck.item)
+        deck.item = null
+        deck.stream = null
+        deck.player.replaceCurrentItemWithPlayerItem(null)
+        releaseStreamLoader(deck)
+        deck.timeObserver?.let {
+            deck.player.removeTimeObserver(it)
+            deck.timeObserver = null
+        }
+        if (IosPlayback.player === deck.player) IosPlayback.player = null
+    }
+
+    /** Linear loudness gain for [deck]: 1 when normalization is off or the row has no value. */
+    private fun effectsGain(deck: Deck): Float =
+        if (normalizeVolume) loudnessGain(deck.stream?.loudnessDb) else 1f
+
+    private fun applyEffectsToDeck(deck: Deck) {
+        val item = deck.item ?: return
+        IosEqualizer.applyTo(item, effectsGain(deck))
+    }
+
+    private fun applyEffectsToAllDecks() {
+        applyEffectsToDeck(active)
+        fadingOut?.let(::applyEffectsToDeck)
+        preloaded?.let(::applyEffectsToDeck)
+    }
+
+    private fun onCrossfadeSettingsChanged() {
+        // A fade already running is left alone, as on Android; only what comes next changes.
+        if (isCrossfading) return
+        schedulePreloadNext()
+    }
+
+    private fun cancelPreload() {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloaded?.let(::destroyDeck)
+        preloaded = null
+        preloadIndex = -1
+        preloadMediaId = null
+    }
+
+    private fun nextIndexForCrossfade(): Int? =
+        nextCrossfadeIndex(index, items.size, repeatMode == PlayerConstants.REPEAT_MODE_ALL)
+
+    /**
+     * Whether the current track may fade into the next. iOS always plays audio-only, so a video
+     * id is not a blocker here: the watch-video setting is not consulted by this player.
+     */
+    private fun crossfadeCanRun(nextIndex: Int): Boolean {
+        val current = items.getOrNull(index) ?: return false
+        val next = items.getOrNull(nextIndex) ?: return false
+        val withinAlbum =
+            crossfadeSkipsAlbumTransition(
+                skipCrossfadeInAlbum,
+                albumTrackIds,
+                current.mediaId,
+                next.mediaId,
+            )
+        return crossfadeEligible(
+            crossfadeEnabled = crossfadeEnabled,
+            suppressed = crossfadeSuppressed,
+            repeatOne = repeatMode == PlayerConstants.REPEAT_MODE_ONE,
+            hasNext = nextIndex in items.indices && nextIndex != index,
+            currentIsVideo = false,
+            nextIsVideo = false,
+            currentIsLive = LiveStreamRegistry.isLive(current.mediaId),
+            nextIsLive = LiveStreamRegistry.isLive(next.mediaId),
+            withinAlbum = withinAlbum,
+        )
+    }
+
+    /**
+     * Prepares the track that would follow on its own paused deck, so a fade can start without
+     * opening a stream at the last second. Only one next track is held, and only while crossfade
+     * can run. Called after a track starts, after a fade ends and when the queue or settings
+     * change; a target that is still the same is left alone.
+     */
+    private fun schedulePreloadNext() {
+        if (stopped || !crossfadeEnabled || isCrossfading || active.item == null) {
+            cancelPreload()
+            return
+        }
+        val nextIndex = nextIndexForCrossfade()
+        if (nextIndex == null || !crossfadeCanRun(nextIndex)) {
+            cancelPreload()
+            return
+        }
+        val nextItem = items.getOrNull(nextIndex) ?: run {
+            cancelPreload()
+            return
+        }
+        if (preloaded != null && preloadIndex == nextIndex && preloadMediaId == nextItem.mediaId) return
+        if (preloadJob?.isActive == true && preloadIndex == nextIndex && preloadMediaId == nextItem.mediaId) return
+        cancelPreload()
+        preloadIndex = nextIndex
+        preloadMediaId = nextItem.mediaId
+        val targetId = nextItem.mediaId
+        preloadJob =
+            scope.launch {
+                val resolved =
+                    try {
+                        resolveUri(nextItem)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        Logger.w("AvPlayer", "crossfade preload failed for $targetId: ${t.logSummary()}")
+                        null
+                    }
+                if (resolved == null) {
+                    if (preloadIndex == nextIndex && preloadMediaId == targetId) {
+                        preloadIndex = -1
+                        preloadMediaId = null
+                    }
+                    return@launch
+                }
+                if (stopped || isCrossfading || preloadIndex != nextIndex || preloadMediaId != targetId) return@launch
+                if (nextIndexForCrossfade() != nextIndex || !crossfadeCanRun(nextIndex)) return@launch
+                if (items.getOrNull(nextIndex)?.mediaId != targetId) return@launch
+                val deck = preparePreloadedDeck(resolved) ?: return@launch
+                if (stopped || isCrossfading || preloadIndex != nextIndex || preloadMediaId != targetId) {
+                    destroyDeck(deck)
+                    return@launch
+                }
+                preloaded = deck
+            }
+    }
+
+    /** Builds the silent, paused deck a crossfade will bring in. */
+    private fun preparePreloadedDeck(stream: ResolvedStream): Deck? {
+        val built = buildAsset(stream) ?: return null
+        val deck = newDeck()
+        deck.stream = stream
+        deck.expectedDurationMs = stream.durationMs
+        deck.item = built.item
+        deck.streamLoader = built.streamLoader
+        deck.playlistLoader = built.playlistLoader
+        deck.player.volume = 0f
+        deck.player.replaceCurrentItemWithPlayerItem(built.item)
+        applyEffectsToDeck(deck)
+        return deck
+    }
+
+    /** Called on every tick: starts the fade once the track is inside its final window. */
+    private fun maybeStartCrossfade() {
+        if (stopped || isCrossfading || !_playWhenReady) return
+        if (resolveJob?.isActive == true) return
+        val current = active
+        if (current.item?.status != AVPlayerItemStatusReadyToPlay) return
+        if (current.player.timeControlStatus != AVPlayerTimeControlStatusPlaying) return
+        val nextIndex = nextIndexForCrossfade() ?: return
+        if (nextIndex == index || !crossfadeCanRun(nextIndex)) return
+        val durationMs = current.lastDuration.takeIf { it > 0L } ?: current.expectedDurationMs
+        val fadeMs =
+            crossfadeFadeDueMs(
+                positionMs = currentPosition,
+                durationMs = durationMs,
+                playbackSpeed = _playbackParameters.speed,
+                configuredDurationMs = crossfadeDurationMs,
+            ) ?: return
+        val incoming = preloaded ?: return
+        if (preloadIndex != nextIndex || preloadMediaId != items.getOrNull(nextIndex)?.mediaId) return
+        val status = incoming.item?.status
+        if (status == AVPlayerItemStatusFailed) {
+            cancelPreload()
+            return
+        }
+        // Not prerolled yet: wait for the next tick rather than fading into silence.
+        if (status != AVPlayerItemStatusReadyToPlay) return
+        startCrossfade(nextIndex, incoming, fadeMs)
+    }
+
+    /**
+     * Begin the overlap: the incoming deck becomes [active] at once and the old one fades out on
+     * [fadingOut]. The transition goes out before the ramp finishes, because the queue, UI,
+     * notification and scrobbler move with the incoming track, as with Android's crossfade.
+     */
+    private fun startCrossfade(
+        nextIndex: Int,
+        incoming: Deck,
+        fadeMs: Long,
+    ) {
+        val outgoing = active
+        val nextItem = items.getOrNull(nextIndex) ?: return
+        if (outgoing.item == null) return
+        detachItemObserver(outgoing)
+        preloaded = null
+        preloadJob = null
+        preloadIndex = -1
+        preloadMediaId = null
+        fadingOut = outgoing
+        active = incoming
+        IosPlayback.player = incoming.player
+        index = nextIndex
+        incoming.endHandled = false
+        incoming.durationMismatchLogged = false
+        incoming.reportedFailure = false
+        incoming.recoveryAttempts = 0
+        incoming.stallReported = false
+        incoming.lastTimeControlStatus = -1L
+        incoming.progressPositionMs = 0L
+        incoming.progressMark = TimeSource.Monotonic.markNow()
+        incoming.healthyMark = null
+        incoming.itemHasPlayed = false
+        incoming.itemReady = false
+        val incomingItem = incoming.item
+        incoming.lastDuration =
+            incomingItem?.let { ready ->
+                val seconds = CMTimeGetSeconds(ready.duration)
+                val ms = if (seconds.isFinite() && seconds > 0.0) (seconds * 1000).roundToLong() else 0L
+                if (incoming.expectedDurationMs > 0L && ms > incoming.expectedDurationMs + DURATION_SLACK_MS) {
+                    incoming.expectedDurationMs
+                } else {
+                    ms
+                }
+            } ?: 0L
+        incoming.lastBufferedPosition = if (incomingItem != null) bufferedEndMs(incomingItem) else 0L
+        pendingPositionMs = 0L
+        lastKnownPositionMs = 0L
+        incoming.item?.let { attachItemObserver(incoming, it) }
+        val fade =
+            crossfadeBoundedMs(
+                fadeMs = fadeMs,
+                incomingDurationMs = incoming.expectedDurationMs,
+                playbackSpeed = _playbackParameters.speed,
+            )
+        Logger.i("AvPlayer", "crossfade into ${nextItem.mediaId} over ${fade / 1000.0} s")
+        fadeProgress = 0f
+        incoming.player.volume = 0f
+        incoming.player.play()
+        applyRate()
+        applyVolume()
+        crossfadeJob =
+            scope.launch {
+                val steps = crossfadeStepCount(fade, CROSSFADE_STEP_MS)
+                for (step in 1..steps) {
+                    delay(CROSSFADE_STEP_MS.milliseconds)
+                    fadeProgress = step.toFloat() / steps
+                    applyVolume()
+                }
+                finishFade(allowPreload = true)
+            }
+        setCrossfading(true)
+        listeners.toList().forEach {
+            it.onMediaItemTransition(nextItem, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        }
+        tick()
+    }
+
+    /** The one teardown, reached when the ramp ends or when a fade is cut short. */
+    private fun finishFade(allowPreload: Boolean = true) {
+        crossfadeJob = null
+        fadingOut?.let(::destroyDeck)
+        fadingOut = null
+        fadeProgress = 0f
+        applyVolume()
+        setCrossfading(false)
+        if (allowPreload && !stopped) schedulePreloadNext()
+    }
+
+    /**
+     * Cuts a fade short, keeping the incoming track, which is already [active]. Everything that
+     * changes what plays calls this first (pause, seek, skip, load, stop, a new queue, release).
+     */
+    private fun cancelFade(allowPreload: Boolean = true) {
+        if (fadingOut == null) return
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        finishFade(allowPreload)
+    }
+
+    private fun setCrossfading(value: Boolean) {
+        if (isCrossfading == value) return
+        isCrossfading = value
+        listeners.toList().forEach { it.onCrossfadeStateChanged(value) }
     }
 
     private fun failLoad(
         item: GenericMediaItem,
         message: String,
     ) {
+        cancelPreload()
         setState(PlayerConstants.STATE_IDLE)
         notifyIsPlaying(false)
         notifyLoading(false)
@@ -961,25 +1367,25 @@ internal class AvPlayerMediaPlayer(
         }
     }
 
-    private fun attachItemObserver(item: AVPlayerItem) {
-        endObserver =
+    private fun attachItemObserver(deck: Deck, item: AVPlayerItem) {
+        deck.endObserver =
             NSNotificationCenter.defaultCenter.addObserverForName(
                 name = AVPlayerItemDidPlayToEndTimeNotification,
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (playerItem === item) onEnded()
+                if (active === deck && deck.item === item) onEnded()
             }
         // The other way an item stops: not an error status, just no more sound leaving the player.
         // AVFoundation posts this when the connection dies past the buffered part, and the item
         // stays READY, so without this listener the stop had no explanation in the log.
-        failureObserver =
+        deck.failureObserver =
             NSNotificationCenter.defaultCenter.addObserverForName(
                 name = AVPlayerItemFailedToPlayToEndTimeNotification,
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) { notification ->
-                if (playerItem !== item) return@addObserverForName
+                if (active !== deck || deck.item !== item) return@addObserverForName
                 val error = notification?.userInfo?.get(AVPlayerItemFailedToPlayToEndTimeErrorKey) as? NSError
                 Logger.e(
                     "AvPlayer",
@@ -989,46 +1395,47 @@ internal class AvPlayerMediaPlayer(
             }
         // AVFoundation tells us itself when the bytes stop arriving, which is faster than the
         // watchdog and also covers the background case where timers may be throttled.
-        stallObserver =
+        deck.stallObserver =
             NSNotificationCenter.defaultCenter.addObserverForName(
                 name = AVPlayerItemPlaybackStalledNotification,
                 `object` = item,
                 queue = NSOperationQueue.mainQueue,
             ) {
-                if (playerItem !== item || stopped || !_playWhenReady) return@addObserverForName
+                if (active !== deck || deck.item !== item || stopped || !_playWhenReady) return@addObserverForName
                 Logger.w("AvPlayer", "AVFoundation reports a stall at ${currentPosition}ms")
                 // Early in an item's life AVPlayer posts this while it buffers the first samples.
                 // That is not a dead stream: the watchdog owns the startup window.
-                if (!itemHasPlayed) return@addObserverForName
-                if (progressMark.elapsedNow() >= 1.seconds) tryRecover("stalled")
+                if (!deck.itemHasPlayed) return@addObserverForName
+                if (deck.progressMark.elapsedNow() >= 1.seconds) tryRecover("stalled")
             }
     }
 
-    private fun detachItemObserver() {
-        endObserver?.let {
+    private fun detachItemObserver(deck: Deck) {
+        deck.endObserver?.let {
             NSNotificationCenter.defaultCenter.removeObserver(it)
-            endObserver = null
+            deck.endObserver = null
         }
-        failureObserver?.let {
+        deck.failureObserver?.let {
             NSNotificationCenter.defaultCenter.removeObserver(it)
-            failureObserver = null
+            deck.failureObserver = null
         }
-        stallObserver?.let {
+        deck.stallObserver?.let {
             NSNotificationCenter.defaultCenter.removeObserver(it)
-            stallObserver = null
+            deck.stallObserver = null
         }
     }
 
     private fun onEnded() {
-        Logger.i("AvPlayer", "ended at ${currentPosition}ms of ${lastDuration}ms")
+        val deck = active
+        Logger.i("AvPlayer", "ended at ${currentPosition}ms of ${deck.lastDuration}ms")
         if (repeatMode == PlayerConstants.REPEAT_MODE_ONE) {
-            player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
+            deck.player.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
             // A fresh pass deserves its own end detection.
-            endHandled = false
-            progressPositionMs = 0L
-            progressMark = TimeSource.Monotonic.markNow()
+            deck.endHandled = false
+            deck.progressPositionMs = 0L
+            deck.progressMark = TimeSource.Monotonic.markNow()
             lastKnownPositionMs = 0L
-            if (_playWhenReady) player.play()
+            if (_playWhenReady) deck.player.play()
             return
         }
         val next =
@@ -1040,6 +1447,7 @@ internal class AvPlayerMediaPlayer(
         if (next >= 0) {
             load(next, 0L, _playWhenReady, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_AUTO)
         } else {
+            cancelPreload()
             setState(PlayerConstants.STATE_ENDED)
             notifyIsPlaying(false)
             notifyLoading(false)
@@ -1047,11 +1455,12 @@ internal class AvPlayerMediaPlayer(
     }
 
     private fun tick() {
-        val item = playerItem ?: return
+        val deck = active
+        val item = deck.item ?: return
         if (stopped) return
         if (item.status == AVPlayerItemStatusFailed) {
-            if (!reportedFailure) {
-                reportedFailure = true
+            if (!deck.reportedFailure) {
+                deck.reportedFailure = true
                 val error = item.error
                 Logger.e(
                     "AvPlayer",
@@ -1069,36 +1478,37 @@ internal class AvPlayerMediaPlayer(
         val seconds = CMTimeGetSeconds(item.duration)
         val itemDurationMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1000).roundToLong() else 0L
         // See [DURATION_SLACK_MS]: AVFoundation can read a googlevideo AAC as twice its length.
-        val capped = expectedDurationMs > 0L && itemDurationMs > expectedDurationMs + DURATION_SLACK_MS
-        lastDuration = if (capped) expectedDurationMs else itemDurationMs
-        if (capped && !durationMismatchLogged) {
-            durationMismatchLogged = true
+        val expected = deck.expectedDurationMs
+        val capped = expected > 0L && itemDurationMs > expected + DURATION_SLACK_MS
+        deck.lastDuration = if (capped) expected else itemDurationMs
+        if (capped && !deck.durationMismatchLogged) {
+            deck.durationMismatchLogged = true
             Logger.w(
                 "AvPlayer",
-                "item says ${itemDurationMs}ms but the catalog says ${expectedDurationMs}ms, using the catalog",
+                "item says ${itemDurationMs}ms but the catalog says ${expected}ms, using the catalog",
             )
         }
-        lastBufferedPosition = bufferedEndMs(item)
+        deck.lastBufferedPosition = bufferedEndMs(item)
 
-        val control = player.timeControlStatus
+        val control = deck.player.timeControlStatus
         val playing = control == AVPlayerTimeControlStatusPlaying
         val position = currentPosition
         // Loading the header is not a stall: start a fresh startup window when the item turns
         // READY, rather than counting the resolve/range time against the first samples.
-        if (item.status == AVPlayerItemStatusReadyToPlay && !itemReady) {
-            itemReady = true
-            progressPositionMs = position
-            progressMark = TimeSource.Monotonic.markNow()
+        if (item.status == AVPlayerItemStatusReadyToPlay && !deck.itemReady) {
+            deck.itemReady = true
+            deck.progressPositionMs = position
+            deck.progressMark = TimeSource.Monotonic.markNow()
         }
         if (playing) lastKnownPositionMs = position
-        if (position >= PLAYED_AFTER_MS) itemHasPlayed = true
-        if (control != lastTimeControlStatus) {
-            lastTimeControlStatus = control
+        if (position >= PLAYED_AFTER_MS) deck.itemHasPlayed = true
+        if (control != deck.lastTimeControlStatus) {
+            deck.lastTimeControlStatus = control
             // Every commanded and uncommanded stop passes through here: an item that ends early,
             // a stall and a pause all show up as one line with the position it happened at.
             Logger.i(
                 "AvPlayer",
-                "time control ${timeControlName(control)} at ${position}ms/${lastDuration}ms " +
+                "time control ${timeControlName(control)} at ${position}ms/${deck.lastDuration}ms " +
                     "(playWhenReady=$_playWhenReady, itemStatus=${item.status})",
             )
         }
@@ -1108,15 +1518,15 @@ internal class AvPlayerMediaPlayer(
         // the catalog gives, once the item has clearly outlived it.
         if (
             _playWhenReady &&
-            !endHandled &&
-            expectedDurationMs > 0L &&
-            itemDurationMs > expectedDurationMs + DURATION_SLACK_MS &&
-            position >= expectedDurationMs
+            !deck.endHandled &&
+            expected > 0L &&
+            itemDurationMs > expected + DURATION_SLACK_MS &&
+            position >= expected
         ) {
-            endHandled = true
+            deck.endHandled = true
             Logger.i(
                 "AvPlayer",
-                "catalog end at ${position}ms of ${expectedDurationMs}ms (item says ${itemDurationMs}ms)",
+                "catalog end at ${position}ms of ${expected}ms (item says ${itemDurationMs}ms)",
             )
             onEnded()
             return
@@ -1125,12 +1535,12 @@ internal class AvPlayerMediaPlayer(
         // Wall-clock progress, not tick counts: the time observer and the watchdog fire at
         // different rates, and a frozen clock may still claim `playing`. Any forward move, or a
         // large jump (seek), starts a fresh window.
-        if (position > progressPositionMs + 250 || position < progressPositionMs - 1_500) {
-            progressPositionMs = position
-            progressMark = TimeSource.Monotonic.markNow()
+        if (position > deck.progressPositionMs + 250 || position < deck.progressPositionMs - 1_500) {
+            deck.progressPositionMs = position
+            deck.progressMark = TimeSource.Monotonic.markNow()
         }
-        val sinceProgressMs = progressMark.elapsedNow().inWholeMilliseconds
-        val stallWindowMs = if (itemHasPlayed) STALL_AFTER_MS else STARTUP_STALL_AFTER_MS
+        val sinceProgressMs = deck.progressMark.elapsedNow().inWholeMilliseconds
+        val stallWindowMs = if (deck.itemHasPlayed) STALL_AFTER_MS else STARTUP_STALL_AFTER_MS
 
         // Sound is wanted, the item is loaded, and the clock has stopped short of the end: that
         // is the "song stops halfway" state. AVPlayer waits instead of failing, so reload the
@@ -1141,34 +1551,34 @@ internal class AvPlayerMediaPlayer(
         val startupStuck =
             _playWhenReady &&
                 item.status != AVPlayerItemStatusReadyToPlay &&
-                !itemHasPlayed &&
+                !deck.itemHasPlayed &&
                 sinceProgressMs >= STARTUP_STALL_AFTER_MS
         val stalled =
             startupStuck ||
                 (
                     _playWhenReady &&
                         item.status == AVPlayerItemStatusReadyToPlay &&
-                        lastDuration > 0L &&
-                        position < lastDuration - STALL_MIN_REMAINING_MS &&
+                        deck.lastDuration > 0L &&
+                        position < deck.lastDuration - STALL_MIN_REMAINING_MS &&
                         sinceProgressMs >= stallWindowMs
                 )
         if (stalled) {
-            healthyMark = null
-            if (recoveryAttempts < MAX_STALL_RECOVERIES) {
-                if (resolveJob?.isActive != true) tryRecover(if (itemHasPlayed) "stalled" else "never started")
-            } else if (!stallReported) {
+            deck.healthyMark = null
+            if (deck.recoveryAttempts < MAX_STALL_RECOVERIES) {
+                if (resolveJob?.isActive != true) tryRecover(if (deck.itemHasPlayed) "stalled" else "never started")
+            } else if (!deck.stallReported) {
                 // Out of retries and the clock still is not moving: report it so the queue moves on.
-                stallReported = true
-                Logger.e("AvPlayer", "still stalled at ${position}ms after $recoveryAttempts retries")
+                deck.stallReported = true
+                Logger.e("AvPlayer", "still stalled at ${position}ms after ${deck.recoveryAttempts} retries")
                 expireCurrentFormat()
                 reportFailure(null)
             }
         } else if (playing && sinceProgressMs < 1_000) {
-            val mark = healthyMark ?: TimeSource.Monotonic.markNow().also { healthyMark = it }
+            val mark = deck.healthyMark ?: TimeSource.Monotonic.markNow().also { deck.healthyMark = it }
             // Ten seconds of uninterrupted sound: the previous stall is behind us.
-            if (mark.elapsedNow().inWholeMilliseconds >= HEALTHY_AFTER_MS) recoveryAttempts = 0
+            if (mark.elapsedNow().inWholeMilliseconds >= HEALTHY_AFTER_MS) deck.recoveryAttempts = 0
         } else if (!playing) {
-            healthyMark = null
+            deck.healthyMark = null
         }
 
         val state =
@@ -1179,6 +1589,8 @@ internal class AvPlayerMediaPlayer(
         setState(state)
         notifyIsPlaying(playing)
         notifyLoading(_playWhenReady && state == PlayerConstants.STATE_BUFFERING)
+        // A fade swaps [active] mid-call, so it runs last and the tick returns straight after it.
+        if (active === deck) maybeStartCrossfade()
     }
 
     /**
@@ -1193,18 +1605,19 @@ internal class AvPlayerMediaPlayer(
     private fun tryRecover(reason: String): Boolean {
         if (stopped || !_playWhenReady) return false
         if (resolveJob?.isActive == true) return false
-        if (recoveryAttempts >= MAX_STALL_RECOVERIES) return false
+        val deck = active
+        if (deck.recoveryAttempts >= MAX_STALL_RECOVERIES) return false
         val at = maxOf(currentPosition, lastKnownPositionMs)
-        if (lastDuration > 0L && at >= lastDuration - STALL_MIN_REMAINING_MS) return false
+        if (deck.lastDuration > 0L && at >= deck.lastDuration - STALL_MIN_REMAINING_MS) return false
         val item = currentMediaItem ?: return false
-        recoveryAttempts++
+        deck.recoveryAttempts++
         pendingPositionMs = at
-        progressPositionMs = at
-        progressMark = TimeSource.Monotonic.markNow()
-        healthyMark = null
+        deck.progressPositionMs = at
+        deck.progressMark = TimeSource.Monotonic.markNow()
+        deck.healthyMark = null
         Logger.i(
             "AvPlayer",
-            "$reason at ${at}ms/${lastDuration}ms, reloading ${item.mediaId} (attempt $recoveryAttempts)",
+            "$reason at ${at}ms/${deck.lastDuration}ms, reloading ${item.mediaId} (attempt ${deck.recoveryAttempts})",
         )
         // The lock screen is where a stall is most common, and iOS may suspend an app that has
         // stopped producing audio before the round trip finishes. Ask for the ~30 s a background
@@ -1270,7 +1683,7 @@ internal class AvPlayerMediaPlayer(
     private fun onFailedToPlayToEnd() {
         if (tryRecover("failed to play to end")) return
         if (stopped || !_playWhenReady) return
-        Logger.e("AvPlayer", "gave up after $recoveryAttempts retries for ${currentMediaItem?.mediaId}")
+        Logger.e("AvPlayer", "gave up after ${active.recoveryAttempts} retries for ${currentMediaItem?.mediaId}")
         expireCurrentFormat()
         reportFailure(null)
     }
@@ -1324,13 +1737,27 @@ internal class AvPlayerMediaPlayer(
 
     private fun applyRate() {
         val speed = _playbackParameters.speed.coerceIn(0.25f, 4f)
-        if (player.timeControlStatus == AVPlayerTimeControlStatusPlaying || _playWhenReady) {
-            player.rate = speed
+        val deck = active
+        if (deck.player.timeControlStatus == AVPlayerTimeControlStatusPlaying || _playWhenReady) {
+            deck.player.rate = speed
+        }
+        fadingOut?.let { outgoing ->
+            if (outgoing.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+                outgoing.player.rate = speed
+            }
         }
     }
 
     private fun applyVolume() {
-        player.volume = (_volume * sleepFadeFactor).coerceIn(0f, 1f)
+        val master = (_volume * sleepFadeFactor).coerceIn(0f, 1f)
+        val outgoing = fadingOut
+        if (outgoing != null) {
+            val gains = linearCrossfadeGains(master, fadeProgress)
+            outgoing.player.volume = gains.outgoing
+            active.player.volume = gains.incoming
+        } else {
+            active.player.volume = master
+        }
     }
 
     private companion object {

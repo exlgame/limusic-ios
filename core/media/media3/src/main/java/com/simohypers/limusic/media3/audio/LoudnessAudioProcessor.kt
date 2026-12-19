@@ -4,26 +4,27 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.simohypers.limusic.common.MAX_LOUDNESS_BOOST_DB as SharedMaxLoudnessBoostDb
+import com.simohypers.limusic.common.loudnessGain as sharedLoudnessGain
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 /** Most a quiet song is lifted. Desktop lifts at most 3 dB toward its louder -7 LUFS target. */
-const val MAX_LOUDNESS_BOOST_DB = 6f
+const val MAX_LOUDNESS_BOOST_DB = SharedMaxLoudnessBoostDb
 
 /**
  * Volume stabilization's gain for a song with YouTube's `loudnessDb`, as a linear factor: the song
  * is moved to YouTube's -14 LUFS reference, turned down when louder, lifted by at most
  * [MAX_LOUDNESS_BOOST_DB] when quieter. No value, or one outside ±20 dB, leaves the song as it is.
+ *
+ * The formula is shared with the iOS player through `core/common` so both platforms level songs
+ * identically.
  */
-fun loudnessGain(loudnessDb: Float?): Float {
-    if (loudnessDb == null || loudnessDb !in -20f..20f) return 1f
-    return 10f.pow(minOf(-loudnessDb, MAX_LOUDNESS_BOOST_DB) / 20f)
-}
+fun loudnessGain(loudnessDb: Float?): Float = sharedLoudnessGain(loudnessDb)
 
 /**
  * Media3 [AudioProcessor] for Volume stabilization, one per player, so in a crossfade each song
