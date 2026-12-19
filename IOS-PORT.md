@@ -32,6 +32,8 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | Téléchargements hors ligne : AAC dans `Documents/downloads`, lecture locale, réconciliation au lancement | fait, validé sur l'iPhone |
 | Longs mixes DJ : playlist HLS `EXT-X-BYTERANGE` depuis `sidx`, fallback range loader 4 Mio | fait, validé sur l'iPhone (4 mixes, seek) |
 | Égaliseur dix bandes : DSP C portable, `MTAudioProcessingTap` par item, presets AutoEq communs | fait, validé à l'oreille |
+| Crossfade : deux lecteurs `AVPlayer`, rampes linéaires (granularité 50 ms), préchargement et annulations | fait, à valider sur iPhone |
+| Normalisation du volume : gain `loudnessDb` + limiteur de crête dans le DSP du tap | fait, à valider sur iPhone |
 | Sortie audio : picker AirPlay/Bluetooth/speaker d'Apple dans la feuille de sortie | fait |
 | Fonctionnalités iOS restantes (PIP, Cast Google, widget, signature) | phases 3 et 4 |
 
@@ -136,7 +138,7 @@ déjà présent dans le catalogue). L'UI et la logique métier sont donc *pensé
 | `core/data` | Room + KSP, DataStore, OkHttp/Media3, 16 `expect` | Room KMP, DataStore KMP, actuals iOS, Keychain |
 | `kotlinYtmusicScraper` | QuickJS / Faraday sur `androidMain`, PO token WebView | cibles iOS ajoutées ; cipher OK, PO token et HLS live encore stubbés |
 | `lyricsService` | kuromoji/pinyin4j sur `androidMain` | actuals iOS no-op ajoutés |
-| `media3`, `media3-ui` | bibliothèques Android pures | remplacer par AVPlayer / AVAudioEngine |
+| `media3`, `media3-ui` | bibliothèques Android pures | remplacés côté iOS par AVPlayer (deux decks pour le crossfade) et un `MTAudioProcessingTap` |
 | `cast-empty`, `crashlytics-empty` | `android.library` | stubs iOS ou suppression des dépendances |
 | `composeApp` | Coil/OkHttp, CIO, Media3, CameraX, 55 `expect` | cible CMP iOS + actuals UI + lecteur |
 | `androidApp` | activité, services, widget, Android Auto | coquille Xcode + WidgetKit/CarPlay |
@@ -231,9 +233,9 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
 - [x] Coquille `iosApp/` (XcodeGen) qui héberge `ComposeUIViewController`.
 - [x] `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` pour l'écran verrouillé.
 - [x] Audio background, interruptions d'appel et débranchement des écouteurs.
-- [x] `PlatformCapabilities` : les réglages Android-only (égaliseur, crossfade, normalisation,
-      stockage, sauvegarde) sont masqués sur iOS au lieu d'échouer ; `downloads` est passé à `true`
-      avec le moteur de la phase 3.
+- [x] `PlatformCapabilities` : les réglages Android-only (stockage, sauvegarde, égaliseur
+      système) sont masqués sur iOS au lieu d'échouer ; égaliseur, crossfade, normalisation du
+      volume et téléchargements sont actifs.
 - [x] Version affichée lue depuis `CFBundleShortVersionString` (`MARKETING_VERSION`), « What's new »
       branché sur `exlgame/limusic-ios`.
 - [x] Deep links `limusic://` : `CFBundleURLTypes` dans l'Info.plist, `onOpenURL` côté SwiftUI,
@@ -254,7 +256,10 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
       lancement et ouvre la page GitHub de l'IPA (iOS ne peut pas installer un binaire elle-même).
       « Vérifier les mises à jour » et « Bandeau de mise à jour » sont de nouveau visibles sur iOS.
 - [x] Égaliseur dix bandes (`MTAudioProcessingTap`), voir ci-dessous.
-- [ ] Crossfade (AVAudioEngine), PIP, Chromecast, QR caméra réels.
+- [x] Crossfade (deux `AVPlayer`, rampes linéaires, préchargement de la piste suivante) et
+      normalisation du volume (gain `loudnessDb` + limiteur de crête dans le DSP du tap), à
+      valider sur iPhone physique avec et sans AirPlay.
+- [ ] PIP, Chromecast, QR caméra réels.
 - [x] Critère de sortie : l'app se lance sur l'iPhone et lit un morceau.
 
 ### Phase 3 — Le reste
@@ -303,6 +308,18 @@ retire l'`AVAudioMix` au lieu de faire tourner un filtre neutre, et un tap qui n
 frames (certaines routes AirPlay, HLS) le signale puis laisse passer le son plutôt que de le couper.
 Le workflow `native-tests` compile le même fichier C sur Ubuntu et vérifie les bandes, le préampli et
 la rampe de lissage, sans runner macOS.
+
+Le crossfade et la normalisation du volume réutilisent le même tap et les mêmes briques pures que
+Media3 (`core/common/.../PlaybackTransitions.kt`, testées en JVM) : `AvPlayerMediaPlayer` garde un
+deck actif, un deck préchargé en pause et, pendant le fondu, le deck sortant. Le morceau suivant est
+préchargé quand le crossfade est éligible (réglage actif, pas de repeat-one, pas de flux live, pas
+dans un album si l'option le demande) puis promu au début de la rampe linéaire, réévaluée toutes
+les 50 ms ; pause, seek, skip, changement de file ou arrêt annulent le fondu en gardant la piste
+entrante. Côté DSP, `LiEQSetLoudness` applique le gain `loudnessDb` de la ligne de format
+(jusqu'à +6 dB, 1 si absent ou hors ±20 dB) suivi d'un limiteur de crête (release 0,1 s, réduction
+partagée entre canaux) ; une
+courbe plate, un préampli nul et un gain de 1 laissent le son d'origine sans `AVAudioMix`. Le
+sanitizer C couvre ces chemins sans appareil.
 
 ### Longs mixes et journaux
 

@@ -23,6 +23,7 @@ interface NativeEqualizerRenderer {
         item: AVPlayerItem,
         bandsCsv: String,
         preampDb: Double,
+        loudnessGain: Double,
         result: NativeEqualizerResult,
     )
 
@@ -37,12 +38,14 @@ fun installNativeEqualizer(renderer: NativeEqualizerRenderer) {
                 item: AVPlayerItem,
                 bandsCsv: String,
                 preampDb: Double,
+                loudnessGain: Double,
                 result: (String?) -> Unit,
             ) {
                 renderer.apply(
                     item,
                     bandsCsv,
                     preampDb,
+                    loudnessGain,
                     object : NativeEqualizerResult {
                         override fun completed(error: String?) = result(error)
                     },
