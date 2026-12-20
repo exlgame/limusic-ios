@@ -56,6 +56,9 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 - **Last.fm scrobbling** with live preview and title-cleaning rules
 - **Ten-band equalizer** with the stored AutoEq presets, preamp and a curve that follows the slider
   while the track plays
+- **Crossfade and volume normalization**: linear 1–10 s crossfades on two `AVPlayer` decks (with
+  optional skipping inside albums) and per-track loudness gain with a peak limiter in the native
+  audio DSP
 - **AirPlay, Bluetooth and speaker routing** from the player's output sheet, through Apple's route picker
 - **Playback speed**, sleep timer with fade-out, seek and volume from the system UI
 - **Offline downloads**: songs, albums, playlists and the liked-songs library saved as AAC files
@@ -67,7 +70,6 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 | Area | What to expect on iOS |
 |---|---|
 | **Downloads** | Audio-only, in AAC inside the app's Documents folder (no folder picker). Downloads run while the app is open: iOS suspends them in the background, and an interrupted one starts over. Each file carries a `<bytes>\|<sha256>` receipt, checked at launch, so a truncated or replaced file is dropped instead of played. The library stops at 4 GB and always leaves 512 MB free. The Wi-Fi-only switch is hidden |
-| **Crossfade, loudness normalization** | Android does these inside ExoPlayer; AVPlayer has no audio graph to hook into, so the settings are hidden. Planned on top of `AVAudioEngine`. The equalizer is implemented, on an `MTAudioProcessingTap` |
 | **Chromecast** | Google Cast is not implemented. The player's output sheet shows Apple's own route picker instead, which hands the existing session to AirPlay, Bluetooth or the speaker |
 | **QR scanning** (joining a Listen Together room) | The camera sheet says the scanner is not available; type the room code instead |
 | **Backup / restore, storage stats** | The archive and the storage numbers are Android file formats; the settings are hidden rather than writing a broken backup |
@@ -161,7 +163,8 @@ still being solved; the app code is the same.
       both the on-device log files and the public unified log
 
 **v0.3 — native features**
-- [ ] Crossfade and loudness normalization through `AVAudioEngine`
+- [x] Crossfade (two `AVPlayer` decks, linear volume ramps, preloaded next track) and loudness
+      normalization (per-format `loudnessDb` gain and peak limiter in the native DSP tap)
 - [ ] Picture in picture and background video
 - [ ] **Now Playing widget — review PR [#25](https://github.com/exlgame/limusic-ios/pull/25) (Partvision)
       after v0.2.0 is published**: rebase on `main`, fold in the safeguards from
