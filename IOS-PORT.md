@@ -23,8 +23,8 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | Workflow `ios-ipa` (framework + `xcodebuild` + zip `Payload`) | vert : IPA `arm64` de 31 Mo (Release) |
 | IPA non signée à sideloader | produite par la CI (`dist/Limusic-unsigned.ipa`) |
 | Écran verrouillé : `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`, interruptions, route | fait, validé sur l'iPhone |
-| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.2.0) |
-| Version publiée | `v0.2.0` (GitHub Releases, build Release, IPA build 8) |
+| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.3.0) |
+| Version publiée | `v0.3.0` (GitHub Releases, build Release, IPA build 11) |
 | Diagnostics | `app.log` + `boot.log` + `crash.log`, et le log unifié Apple (sous-système `com.simohypers.limusic`, catégories `boot`/`player`/`network`/`ui`), URLs signées/tokens/cookies masqués dans les deux |
 | Cohérence iOS : version lue depuis l'Info.plist, notes de version du dépôt iOS, capacités | fait |
 | Deep links `limusic://` (`CFBundleURLTypes` + `onOpenURL`) | fait |
@@ -32,8 +32,8 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | Téléchargements hors ligne : AAC dans `Documents/downloads`, lecture locale, réconciliation au lancement | fait, validé sur l'iPhone |
 | Longs mixes DJ : playlist HLS `EXT-X-BYTERANGE` depuis `sidx`, fallback range loader 4 Mio | fait, validé sur l'iPhone (4 mixes, seek) |
 | Égaliseur dix bandes : DSP C portable, `MTAudioProcessingTap` par item, presets AutoEq communs | fait, validé à l'oreille |
-| Crossfade : deux lecteurs `AVPlayer`, rampes linéaires (granularité 50 ms), préchargement et annulations | fait, à valider sur iPhone |
-| Normalisation du volume : gain `loudnessDb` + limiteur de crête dans le DSP du tap | fait, à valider sur iPhone |
+| Crossfade : deux lecteurs `AVPlayer`, rampes linéaires (granularité 50 ms), préchargement et annulations | fait, validé sur iPhone |
+| Normalisation du volume : gain `loudnessDb` + limiteur de crête dans le DSP du tap | fait, validé sur iPhone |
 | Sortie audio : picker AirPlay/Bluetooth/speaker d'Apple dans la feuille de sortie | fait |
 | Fonctionnalités iOS restantes (PIP, Cast Google, widget, signature) | phases 3 et 4 |
 
@@ -257,8 +257,12 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
       « Vérifier les mises à jour » et « Bandeau de mise à jour » sont de nouveau visibles sur iOS.
 - [x] Égaliseur dix bandes (`MTAudioProcessingTap`), voir ci-dessous.
 - [x] Crossfade (deux `AVPlayer`, rampes linéaires, préchargement de la piste suivante) et
-      normalisation du volume (gain `loudnessDb` + limiteur de crête dans le DSP du tap), à
-      valider sur iPhone physique avec et sans AirPlay.
+      normalisation du volume (gain `loudnessDb` + limiteur de crête dans le DSP du tap), validés
+      sur iPhone physique avec et sans AirPlay.
+- [x] Repli de flux iOS : `VISIONOS 1.02` interrogé seulement quand `0.1` refuse le player (400
+      `Precondition check failed`), ce qui rend la lecture et les téléchargements à nouveau
+      fonctionnels en attendant le PoToken BotGuard ; une résolution annulée n'est plus loguée
+      en erreur.
 - [ ] PIP, Chromecast, QR caméra réels.
 - [x] Critère de sortie : l'app se lance sur l'iPhone et lit un morceau.
 
@@ -266,7 +270,7 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
 - [x] Téléchargements hors ligne (`IosDownloadHandler`), lecture locale et réconciliation au
       lancement.
 - [ ] Sauvegarde/restauration, partage d'images.
-- [ ] Widget Now Playing : reprendre la PR #25 de Partvision après la publication de la v0.2.0
+- [ ] Widget Now Playing : reprendre la PR #25 de Partvision après la publication de la v0.3.0
       (rebaser sur `main`, reprendre les garde-fous de `fork/feature/ios-widgets` de Francisco :
       pochette bornée, rechargements WidgetKit regroupés, expiration des snapshots, tests ;
       compiler l'extension dans la CI, localiser les textes codés en dur, et valider l'IPA non

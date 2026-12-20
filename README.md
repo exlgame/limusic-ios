@@ -24,7 +24,7 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 
 ---
 
-> **Status: v0.2.0, early preview.** The app runs, signs in to YouTube Music, browses, searches,
+> **Status: v0.3.0, early preview.** The app runs, signs in to YouTube Music, browses, searches,
 > plays audio in the background and drives the lock screen, Control Center and headset buttons.
 > Several Android features are stubbed out on purpose (see the table below); this is a real port,
 > not a mock-up, but treat it as a daily driver you can lose on a bad day.
@@ -167,7 +167,7 @@ still being solved; the app code is the same.
       normalization (per-format `loudnessDb` gain and peak limiter in the native DSP tap)
 - [ ] Picture in picture and background video
 - [ ] **Now Playing widget — review PR [#25](https://github.com/exlgame/limusic-ios/pull/25) (Partvision)
-      after v0.2.0 is published**: rebase on `main`, fold in the safeguards from
+      after v0.3.0 is published**: rebase on `main`, fold in the safeguards from
       `fork/feature/ios-widgets` (bounded artwork encoding, coalesced WidgetKit reloads, snapshot
       expiry, snapshot tests), compile the widget extension in CI, move the hard-coded widget
       strings to resources, and validate the unsigned IPA → Sideloadly/AltStore App Group path on
