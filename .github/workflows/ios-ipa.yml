@@ -51,19 +51,8 @@ jobs:
           restore-keys: konan-${{ runner.os }}-
 
       # AGP configures every module even when only the iOS framework is built and wants an SDK path.
-      # The Last.fm credentials come from the repository secrets so the Integrations row is built in;
-      # without them composeApp/build.gradle.kts turns the integration off.
-      - name: Write local.properties
-        env:
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-        run: |
-          {
-            echo "sdk.dir=$ANDROID_HOME"
-            [ -n "$LASTFM_API_KEY" ] && echo "LASTFM_API_KEY=$LASTFM_API_KEY"
-            [ -n "$LASTFM_SECRET" ] && echo "LASTFM_SECRET=$LASTFM_SECRET"
-          } > local.properties
-          [ -n "$LASTFM_API_KEY" ] || echo "::warning::LASTFM_API_KEY is not set, this build hides Last.fm"
+      - name: Point Gradle at the runner's Android SDK
+        run: echo "sdk.dir=$ANDROID_HOME" >> local.properties
 
       - name: Install XcodeGen
         run: brew install xcodegen
