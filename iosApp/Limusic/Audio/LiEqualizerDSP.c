@@ -3,8 +3,9 @@
  * Same band centres, Q=1.41, peaking filters and preamp semantics as Android.
  * No allocation, I/O or locks in the audio processing functions. Settings are atomic;
  * at most three snapshot attempts per buffer, otherwise retain the last coherent curve.
- * Loudness gain is read independently at each buffer and feeds the same peak limiter as
- * Android's LoudnessAudioProcessor (instant attack, 0.1 s release, one reduction per frame).
+ * Volume stabilization runs first and only ever turns a song down, like Android's
+ * LoudnessAudioProcessor: gain changes within a song ramp over 50 ms, while a new stream takes its
+ * gain at once. That gives the equalizer and its preamp headroom instead of clipping at full scale.
  */
 #include "LiEqualizerDSP.h"
 #include <stdatomic.h>
@@ -12,7 +13,7 @@
 #include <math.h>
 #define BANDS 10
 #define CHANNELS 8
-#define LOUDNESS_RELEASE_S 0.1
+#define LOUDNESS_RAMP_S 0.05
 struct LiEqualizerDSP {
     atomic_int refs, status;
     atomic_uint revision;
@@ -22,7 +23,9 @@ struct LiEqualizerDSP {
     unsigned applied, channels;
     unsigned rampFrames;
     double rate, preamp, targetPreamp, coefficients[BANDS][5], target[BANDS][5], history[CHANNELS][BANDS][2];
-    double loudnessGain, reduction, releaseStep;
+    double loudnessGain, targetLoudness, loudnessStep;
+    unsigned loudnessRampFrames;
+    int loudnessStarted;
 };
 static const double centres[BANDS] = {31,62,125,250,500,1000,2000,4000,8000,16000};
 static const double pi = 3.14159265358979323846;
@@ -37,7 +40,7 @@ LiEqualizerDSP *LiEQCreate(void) {
         !atomic_is_lock_free(&d->requestedLoudness)) {
         free(d); return NULL;
     }
-    d->preamp=1; d->loudnessGain=1; d->reduction=1; return d;
+    d->preamp=1; d->loudnessGain=1; d->targetLoudness=1; return d;
 }
 void LiEQRetain(LiEqualizerDSP *d) { if(d) atomic_fetch_add(&d->refs,1); }
 void LiEQRelease(LiEqualizerDSP *d) { if(d && atomic_fetch_sub(&d->refs,1)==1) free(d); }
@@ -52,25 +55,37 @@ void LiEQConfigure(LiEqualizerDSP *d, const double gains[10], double preamp) {
 void LiEQSetLoudness(LiEqualizerDSP *d, double gain) {
     if (!d) return;
     if (!isfinite(gain) || gain < 0) gain = 1;
-    if (gain > 8) gain = 8;
+    if (gain > 1) gain = 1;
     atomic_store_explicit(&d->requestedLoudness,gain,memory_order_seq_cst);
 }
 void LiEQReset(LiEqualizerDSP *d) {
     if (!d) return;
     for(int c=0;c<CHANNELS;c++) for(int b=0;b<BANDS;b++) d->history[c][b][0]=d->history[c][b][1]=0;
-    d->reduction=1;
+    d->loudnessStarted=0;
+    d->loudnessGain=1; d->targetLoudness=1; d->loudnessStep=0; d->loudnessRampFrames=0;
 }
 int LiEQPrepare(LiEqualizerDSP *d, double rate, unsigned channels) {
     if (!d || !isfinite(rate) || rate<8000 || channels<1 || channels>CHANNELS) { if(d) atomic_store(&d->status,-1); return 0; }
     d->rate=rate; d->channels=channels; d->applied=0;
-    d->releaseStep = 1.0 - exp(-1.0 / (LOUDNESS_RELEASE_S * rate));
-    d->loudnessGain=1;
     LiEQReset(d); atomic_store(&d->status,1); LiEQBeginBuffer(d); return 1;
 }
 void LiEQBeginBuffer(LiEqualizerDSP *d) {
     if (!d || !d->rate) return;
     /* Read even when the equalizer revision did not change: normalization can toggle alone. */
-    d->loudnessGain=atomic_load_explicit(&d->requestedLoudness,memory_order_seq_cst);
+    double target=atomic_load_explicit(&d->requestedLoudness,memory_order_seq_cst);
+    if(!isfinite(target) || target<0) target=1;
+    if(target>1) target=1;
+    if(!d->loudnessStarted) {
+        d->loudnessStarted=1;
+        d->loudnessGain=target; d->targetLoudness=target;
+        d->loudnessStep=0; d->loudnessRampFrames=0;
+    } else if(target!=d->targetLoudness) {
+        d->targetLoudness=target;
+        unsigned frames=(unsigned)(d->rate*LOUDNESS_RAMP_S);
+        if(frames<1) frames=1;
+        d->loudnessRampFrames=frames;
+        d->loudnessStep=(target-d->loudnessGain)/frames;
+    }
     unsigned version=atomic_load_explicit(&d->revision,memory_order_seq_cst);
     if (version==d->applied) return;
     double settings[BANDS+1]; int coherent=0;
@@ -97,6 +112,11 @@ void LiEQBeginBuffer(LiEqualizerDSP *d) {
         d->rampFrames=0;
     } else d->rampFrames=(unsigned)(d->rate*0.02); // 20ms coefficient/preamp transition.
     d->applied=version;
+}
+static void AdvanceLoudness(LiEqualizerDSP *d) {
+    if(!d->loudnessRampFrames) return;
+    if(--d->loudnessRampFrames==0) d->loudnessGain=d->targetLoudness;
+    else d->loudnessGain+=d->loudnessStep;
 }
 static void AdvanceRamp(LiEqualizerDSP *d) {
     if(!d->rampFrames) return;
@@ -125,32 +145,14 @@ float LiEQSample(LiEqualizerDSP *d, float value, unsigned channel) {
 void LiEQProcessFrame(LiEqualizerDSP *d, float *frame, unsigned channels) {
     if(!d || !frame || channels!=d->channels) return;
     AdvanceRamp(d);
-    double equalized[CHANNELS];
-    for(unsigned c=0;c<channels;c++) {
-        double value=isfinite(frame[c])?frame[c]:0.0;
-        double sample=FilterSample(d,value,c);
-        equalized[c]=fmax(-1,fmin(1,sample));
-    }
+    AdvanceLoudness(d);
     double gain=d->loudnessGain;
     if(!isfinite(gain) || gain<0) gain=1;
-    if(gain>1.0) {
-        // One reduction for the whole frame, from its loudest channel: a peak on one side turns
-        // both down, so the stereo image does not shift.
-        double peak=0;
-        for(unsigned c=0;c<channels;c++) {
-            double scaled=fabs(equalized[c]*gain);
-            if(scaled>peak) peak=scaled;
-        }
-        double target=peak>1.0?1.0/peak:1.0;
-        double released=d->reduction+(1.0-d->reduction)*d->releaseStep;
-        if(released>1.0) released=1.0;
-        d->reduction=fmin(target,released);
-        double frameGain=gain*d->reduction;
-        for(unsigned c=0;c<channels;c++)
-            frame[c]=(float)fmax(-1,fmin(1,equalized[c]*frameGain));
-    } else {
-        for(unsigned c=0;c<channels;c++)
-            frame[c]=(float)fmax(-1,fmin(1,equalized[c]*gain));
+    if(gain>1.0) gain=1;
+    for(unsigned c=0;c<channels;c++) {
+        double value=isfinite(frame[c])?frame[c]:0.0;
+        double sample=FilterSample(d,value*gain,c);
+        frame[c]=(float)fmax(-1,fmin(1,sample));
     }
 }
 void LiEQCountFrames(LiEqualizerDSP *d,uint64_t frames) { atomic_fetch_add(&d->frames,frames); }

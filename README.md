@@ -264,6 +264,10 @@ LASTFM_API_KEY=your_key
 LASTFM_SECRET=your_secret
 ```
 
+The Android release and iOS IPA workflows read the same two values from the repository secrets
+`LASTFM_API_KEY` and `LASTFM_SECRET`; without them the workflow still builds, but hides Last.fm
+from Settings → Integrations.
+
 ---
 
 ## Diagnostics

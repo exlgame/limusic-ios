@@ -17,15 +17,17 @@ class PlaybackTransitionsTest {
     }
 
     @Test
-    fun loudnessGainFollowsLoudnessAndCapsTheLift() {
+    fun loudnessGainBringsLoudSongsDownToTheTargetAndNeverLifts() {
         assertEquals(1f, loudnessGain(null))
         assertEquals(1f, loudnessGain(25f))
         assertEquals(1f, loudnessGain(-25f))
-        assertClose(0.5012f, loudnessGain(6f))
-        assertClose(1.4125f, loudnessGain(-3f))
-        assertClose(1.9953f, loudnessGain(-12f))
-        // The lift is capped at 6 dB even for much quieter songs.
-        assertClose(1.9953f, loudnessGain(-18f))
+        // loudnessDb 0 is a -7 LUFS master: 7 dB down to -14 LUFS.
+        assertClose(0.4467f, loudnessGain(0f))
+        assertClose(0.2239f, loudnessGain(6f))
+        // Already at the target, or quieter: left alone.
+        assertEquals(1f, loudnessGain(-7f))
+        assertEquals(1f, loudnessGain(-12f))
+        assertEquals(1f, loudnessGain(-18f))
     }
 
     @Test
@@ -33,7 +35,7 @@ class PlaybackTransitionsTest {
         assertEquals(1f, loudnessGain(Float.NaN))
         assertEquals(1f, loudnessGain(Float.POSITIVE_INFINITY))
         assertClose(0.1f, loudnessGain(20f))
-        assertClose(1.9953f, loudnessGain(-20f))
+        assertEquals(1f, loudnessGain(-20f))
         assertEquals(1f, loudnessGain(20.01f))
         assertEquals(1f, loudnessGain(-20.01f))
     }

@@ -2,7 +2,8 @@
  * Ported from the extremofr4n/limusic-ios fork of this project, with thanks to Francisco.
  * Ten-band peaking filters follow Limusic Android EqualizerAudioProcessor and RBJ's cookbook.
  * Volume stabilization follows Limusic Android LoudnessAudioProcessor: a linear song gain in
- * `LiEQSetLoudness` plus a shared per-frame peak limiter with instant attack and 0.1 s release.
+ * `LiEQSetLoudness`, never above 1, applied before the equalizer and ramped over 50 ms when it
+ * changes within a song. A new stream takes its gain at once.
  */
 #ifndef LI_EQUALIZER_DSP_H
 #define LI_EQUALIZER_DSP_H
@@ -13,16 +14,16 @@ LiEqualizerDSP *LiEQCreate(void);
 void LiEQRetain(LiEqualizerDSP *dsp);
 void LiEQRelease(LiEqualizerDSP *dsp);
 void LiEQConfigure(LiEqualizerDSP *dsp, const double gains[10], double preamp);
-/* Linear loudness gain (1 = unchanged). Read at the start of every buffer, independent of the
- * equalizer revision, so toggling normalization applies mid-song without rebuilding filters. */
+/* Linear loudness gain (1 = unchanged, values above 1 are clamped). Read at the start of every
+ * buffer, independent of the equalizer revision, so toggling normalization applies mid-song
+ * without rebuilding filters. */
 void LiEQSetLoudness(LiEqualizerDSP *dsp, double gain);
 int LiEQPrepare(LiEqualizerDSP *dsp, double rate, unsigned channels);
 void LiEQReset(LiEqualizerDSP *dsp);
 /* Single-sample entry point kept for the portable DSP tests (equalizer + preamp only). */
 float LiEQSample(LiEqualizerDSP *dsp, float value, unsigned channel);
-/* Frame-major processing: equalizer, preamp, loudness gain and the shared peak limiter, in place
- * on `channels` samples (must match the prepared channel count). The limiter's reduction is
- * computed from the loudest channel so a peak on one side turns both down. */
+/* Frame-major processing: loudness gain, then preamp and equalizer, in place on `channels` samples
+ * (must match the prepared channel count). */
 void LiEQProcessFrame(LiEqualizerDSP *dsp, float *frame, unsigned channels);
 void LiEQBeginBuffer(LiEqualizerDSP *dsp);
 void LiEQCountFrames(LiEqualizerDSP *dsp, uint64_t frames);

@@ -4,6 +4,17 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>fr</string>
+    <!-- Exposes the app's languages in iOS Settings > Limusic > Language. Keep in sync with
+         SUPPORTED_LANGUAGE in core/common Config.kt; the strings themselves are in composeResources. -->
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>es</string>
+        <string>fr</string>
+        <string>it</string>
+        <string>pt</string>
+        <string>vi</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>Limusic</string>
     <key>CFBundleExecutable</key>

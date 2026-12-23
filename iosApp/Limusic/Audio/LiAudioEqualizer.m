@@ -113,7 +113,7 @@ static char association;
         dispatch_async(dispatch_get_main_queue(),^{ [self applyToItem:item bands:csv preamp:preamp loudnessGain:loudnessGain callback:callback]; }); return;
     }
     if(!isfinite(loudnessGain) || loudnessGain<0) loudnessGain=1;
-    if(loudnessGain>8) loudnessGain=8;
+    if(loudnessGain>1) loudnessGain=1;
     NSArray<NSString *> *parts=[csv componentsSeparatedByString:@","]; double gains[10]={0};
     BOOL flat=preamp==0 && fabs(loudnessGain-1.0)<1e-6;
     for(int b=0;b<10;b++) { gains[b]=b<parts.count?parts[b].doubleValue:0; if(gains[b]!=0) flat=NO; }

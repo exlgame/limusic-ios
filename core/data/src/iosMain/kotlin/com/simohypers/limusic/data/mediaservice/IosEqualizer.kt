@@ -72,7 +72,8 @@ object IosEqualizer {
 
     /**
      * Attaches the stored curve to [item], plus the linear volume-normalization [loudnessGain]
-     * (1 for unchanged), or detaches it when the curve is flat, the preamp is 0 and the gain is 1.
+     * (1 for unchanged, never above 1), or detaches it when the curve is flat, the preamp is 0 and
+     * the gain is 1.
      */
     fun applyTo(
         item: AVPlayerItem?,
@@ -84,7 +85,7 @@ object IosEqualizer {
                 Logger.w(TAG, "No native equalizer renderer installed; playing without it")
                 return
             }
-        val gain = if (loudnessGain.isFinite()) loudnessGain.coerceIn(0f, 8f).toDouble() else 1.0
+        val gain = if (loudnessGain.isFinite()) loudnessGain.coerceIn(0f, 1f).toDouble() else 1.0
         renderer.apply(target, bandsCsv, preampDb, gain) { error ->
             if (error == null) {
                 Logger.d(TAG, "equalizer attached")
