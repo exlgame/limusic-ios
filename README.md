@@ -57,8 +57,8 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 - **Ten-band equalizer** with the stored AutoEq presets, preamp and a curve that follows the slider
   while the track plays
 - **Crossfade and volume normalization**: linear 1–10 s crossfades on two `AVPlayer` decks (with
-  optional skipping inside albums) and per-track loudness gain with a peak limiter in the native
-  audio DSP
+  optional skipping inside albums) and per-track loudness normalization to −14 LUFS in the native
+  audio DSP, turning loud tracks down and never boosting quiet ones
 - **AirPlay, Bluetooth and speaker routing** from the player's output sheet, through Apple's route picker
 - **Playback speed**, sleep timer with fade-out, seek and volume from the system UI
 - **Offline downloads**: songs, albums, playlists and the liked-songs library saved as AAC files
@@ -164,7 +164,8 @@ still being solved; the app code is the same.
 
 **v0.3 — native features**
 - [x] Crossfade (two `AVPlayer` decks, linear volume ramps, preloaded next track) and loudness
-      normalization (per-format `loudnessDb` gain and peak limiter in the native DSP tap)
+      normalization (−14 LUFS target, attenuation only, before the equalizer with a 50 ms ramp)
+- [x] French translations, block artists, and synced listens folded into one row after relinking
 - [ ] Picture in picture and background video
 - [ ] **Now Playing widget — review PR [#25](https://github.com/exlgame/limusic-ios/pull/25) (Partvision)
       after v0.3.0 is published**: rebase on `main`, fold in the safeguards from

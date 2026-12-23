@@ -33,7 +33,7 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | Longs mixes DJ : playlist HLS `EXT-X-BYTERANGE` depuis `sidx`, fallback range loader 4 Mio | fait, validé sur l'iPhone (4 mixes, seek) |
 | Égaliseur dix bandes : DSP C portable, `MTAudioProcessingTap` par item, presets AutoEq communs | fait, validé à l'oreille |
 | Crossfade : deux lecteurs `AVPlayer`, rampes linéaires (granularité 50 ms), préchargement et annulations | fait, validé sur iPhone |
-| Normalisation du volume : gain `loudnessDb` + limiteur de crête dans le DSP du tap | fait, validé sur iPhone |
+| Normalisation du volume : cible −14 LUFS, atténuation seule, avant l'égaliseur et rampe de 50 ms | fait, validé sur iPhone |
 | Sortie audio : picker AirPlay/Bluetooth/speaker d'Apple dans la feuille de sortie | fait |
 | Fonctionnalités iOS restantes (PIP, Cast Google, widget, signature) | phases 3 et 4 |
 
@@ -257,8 +257,9 @@ C'est plus long qu'un MVP SwiftUI séparé, mais c'est la seule voie qui garde L
       « Vérifier les mises à jour » et « Bandeau de mise à jour » sont de nouveau visibles sur iOS.
 - [x] Égaliseur dix bandes (`MTAudioProcessingTap`), voir ci-dessous.
 - [x] Crossfade (deux `AVPlayer`, rampes linéaires, préchargement de la piste suivante) et
-      normalisation du volume (gain `loudnessDb` + limiteur de crête dans le DSP du tap), validés
-      sur iPhone physique avec et sans AirPlay.
+      normalisation du volume (cible −14 LUFS, atténuation seule, avant l'égaliseur, rampe de
+      50 ms), validés sur iPhone physique avec et sans AirPlay.
+- [x] Traductions françaises, blocage d'artistes et écoutes synchronisées fusionnées après reliaison.
 - [x] Repli de flux iOS : `VISIONOS 1.02` interrogé seulement quand `0.1` refuse le player (400
       `Precondition check failed`), ce qui rend la lecture et les téléchargements à nouveau
       fonctionnels en attendant le PoToken BotGuard ; une résolution annulée n'est plus loguée
@@ -319,11 +320,12 @@ deck actif, un deck préchargé en pause et, pendant le fondu, le deck sortant. 
 préchargé quand le crossfade est éligible (réglage actif, pas de repeat-one, pas de flux live, pas
 dans un album si l'option le demande) puis promu au début de la rampe linéaire, réévaluée toutes
 les 50 ms ; pause, seek, skip, changement de file ou arrêt annulent le fondu en gardant la piste
-entrante. Côté DSP, `LiEQSetLoudness` applique le gain `loudnessDb` de la ligne de format
-(jusqu'à +6 dB, 1 si absent ou hors ±20 dB) suivi d'un limiteur de crête (release 0,1 s, réduction
-partagée entre canaux) ; une
-courbe plate, un préampli nul et un gain de 1 laissent le son d'origine sans `AVAudioMix`. Le
-sanitizer C couvre ces chemins sans appareil.
+entrante. Côté DSP, `LiEQSetLoudness` calcule l'atténuation vers la cible de −14 LUFS à partir du
+`loudnessDb` de la ligne de format (référence YouTube −7 LUFS, jamais de gain positif, 1 si absent
+ou hors ±20 dB), l'applique avant l'égaliseur/préampli et lisse les changements en cours de piste
+sur 50 ms ; un nouveau flux, un flush ou un reset prend son gain immédiatement. Une courbe plate,
+un préampli nul et un gain de 1 laissent le son d'origine sans `AVAudioMix`. Le sanitizer C couvre
+ces chemins sans appareil.
 
 ### Longs mixes et journaux
 
