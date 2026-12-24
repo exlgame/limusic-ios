@@ -559,5 +559,5 @@ fun PlaylistType.libraryKey(): String =
         is PlaylistEntity -> "playlist:$id"
         is AlbumEntity -> "album:$browseId"
         is LocalPlaylistEntity -> "local:$id"
-        else -> "item:${playlistType()}:$hashCode"
+        else -> "item:${playlistType()}:${this.hashCode()}"
     }
