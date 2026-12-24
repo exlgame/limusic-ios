@@ -24,7 +24,7 @@ Android app's, the Android-only layers were replaced with iOS equivalents.
 
 ---
 
-> **Status: v0.3.0, early preview.** The app runs, signs in to YouTube Music, browses, searches,
+> **Status: v0.3.1, early preview.** The app runs, signs in to YouTube Music, browses, searches,
 > plays audio in the background and drives the lock screen, Control Center and headset buttons.
 > Several Android features are stubbed out on purpose (see the table below); this is a real port,
 > not a mock-up, but treat it as a daily driver you can lose on a bad day.

@@ -23,8 +23,8 @@ Ce dossier contient le code de [limusic-android](https://github.com/SimoHypers/l
 | Workflow `ios-ipa` (framework + `xcodebuild` + zip `Payload`) | vert : IPA `arm64` de 31 Mo (Release) |
 | IPA non signée à sideloader | produite par la CI (`dist/Limusic-unsigned.ipa`) |
 | Écran verrouillé : `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`, interruptions, route | fait, validé sur l'iPhone |
-| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.3.0) |
-| Version publiée | `v0.3.0` (GitHub Releases, build Release, IPA build 11) |
+| Updater, `AppVisible` et polling | iOS lit les releases de ce dépôt, propose la nouvelle et ouvre la page de l'IPA (v0.3.1) |
+| Version publiée | `v0.3.1` (GitHub Releases, build Release, IPA build 12) |
 | Diagnostics | `app.log` + `boot.log` + `crash.log`, et le log unifié Apple (sous-système `com.simohypers.limusic`, catégories `boot`/`player`/`network`/`ui`), URLs signées/tokens/cookies masqués dans les deux |
 | Cohérence iOS : version lue depuis l'Info.plist, notes de version du dépôt iOS, capacités | fait |
 | Deep links `limusic://` (`CFBundleURLTypes` + `onOpenURL`) | fait |
