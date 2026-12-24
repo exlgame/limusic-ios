@@ -108,16 +108,14 @@ still being solved; the app code is the same.
 
 ## Roadmap
 
-Shipped through **v0.3.0** (v0.3.1 is in CI): playback, background audio, lock screen and remote
+Shipped through **v0.3.1**: playback, background audio, lock screen and remote
 controls, crossfade, loudness normalization, equalizer, AirPlay/Bluetooth routing, offline
 downloads, long DJ mixes, synced lyrics, Listen Together and deep links. The plan below is ordered
 by priority; each item links to its tracking issue or pull request where one exists.
 
 ### P0 — Finish the current release
-- [ ] **Publish v0.3.1 (build 12)** when the Release `ios-ipa` run is green: download the IPA,
-      verify its size and SHA-256, update `dist/Limusic-unsigned.ipa` and `.sha256`, tag `v0.3.1`,
-      and create the GitHub Release with the IPA, checksum and release notes (lot 1 plus the
-      language, playlist, crash and cancellation fixes).
+- [x] **Published v0.3.1 (build 12)**: Release run `51639027961`, tag `v0.3.1`, GitHub Release
+      with `Limusic-unsigned.ipa` and its SHA-256 checksum.
 - [ ] **Validate v0.3.1 on an iPhone**: startup, playback, background/resume, playlists with
       blocked artists, and no new crash in `app.log`/`error.log`.
 
