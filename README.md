@@ -108,77 +108,59 @@ still being solved; the app code is the same.
 
 ## Roadmap
 
-**v0.1 — first public preview**
-- [x] Shared Kotlin core compiled for iOS (Room, Ktor/Darwin, QuickJS signature solver)
-- [x] Compose Multiplatform UI with iOS `actual`s for platform services
-- [x] AVPlayer backend with YouTube stream resolution, AAC/MP4 renditions and seek handling
-- [x] Now Playing panel, remote commands, audio interruptions and route changes
-- [x] Unsigned IPA pipeline on GitHub Actions, reproducible from a clean checkout
-- [x] Android-only settings hidden behind a capability set; version and release notes read from
-      this repository, not the Android one
-- [x] `limusic://` deep links (Discord sign-in redirect, shared tracks, room invites, shortcuts)
-- [x] The next two queue entries resolved while the current song plays, so skipping does not wait
-      on YouTube's API
+Shipped through **v0.3.0** (v0.3.1 is in CI): playback, background audio, lock screen and remote
+controls, crossfade, loudness normalization, equalizer, AirPlay/Bluetooth routing, offline
+downloads, long DJ mixes, synced lyrics, Listen Together and deep links. The plan below is ordered
+by priority; each item links to its tracking issue or pull request where one exists.
 
-**v0.1.1 — playback that survives a dropped stream**
-- [x] Release build on CI with the lean whole-program link (v0.1.0 was Debug: ~44 MB IPA;
-      v0.1.1 is ~30 MB and starts faster)
-- [x] A track that stalls or dies mid-play is reloaded at the same second from a freshly signed
-      URL, up to three times, instead of stopping without a word
-- [x] The app log now says why playback stopped: every time-control change with its position,
-      AVFoundation's failed-to-play-to-end notification, audio interruptions, route changes, and
-      background/memory-warning breadcrumbs
-- [x] **Report a bug** and **Suggest a feature** open this repository's forms, not the Android one
-- [x] Playback and Data summaries no longer advertise the equalizer, crossfade, downloads or
-      backup rows this build hides
+### P0 — Finish the current release
+- [ ] **Publish v0.3.1 (build 12)** when the Release `ios-ipa` run is green: download the IPA,
+      verify its size and SHA-256, update `dist/Limusic-unsigned.ipa` and `.sha256`, tag `v0.3.1`,
+      and create the GitHub Release with the IPA, checksum and release notes (lot 1 plus the
+      language, playlist, crash and cancellation fixes).
+- [ ] **Validate v0.3.1 on an iPhone**: startup, playback, background/resume, playlists with
+      blocked artists, and no new crash in `app.log`/`error.log`.
 
-**v0.1.2 — an update you can actually see**
-- [x] When a newer release exists, the app says so on open and offers the IPA's download page
-      (Settings → About → Check for updates works on iOS too)
-- [x] A track keeps its real length: AVFoundation read the fragmented googlevideo AAC as twice as
-      long, so the bar put "half" at the end of the audio and the clock ran on in silence
-- [x] A stall is detected on our own clock, not only through AVPlayer's notifications, and the
-      track is reloaded at the same second from a freshly signed URL
+### P1 — Playback stability and resilience
+- [ ] **BotGuard PO tokens via `WKWebView`**: restore the `WEB_REMIX` stream path that currently
+      falls back to `VISIONOS 1.02` after `403`/`400` refusals.
+- [ ] **HLS live streams**: implement the radio/live path currently stubbed to `null`, with a
+      clean fallback.
+- [ ] **Reduce remaining log noise**: check the doubled `AvPlayer` duration warning and expected
+      network errors; keep `E/` for real anomalies only.
+- [ ] **Playback regression coverage**: network drops, audio-route changes, background/foreground,
+      long tracks and recovery after a crash.
 
-**v0.2 — downloads, routing and a proper equalizer**
-- [x] Download tracks for offline playback: the AAC stream the player already uses, written to
-      `Documents/downloads/<videoId>.m4a` (`IosDownloadHandler`), played from disk by
-      `AvPlayerMediaPlayer`; progress and pause come from the existing library header, and the
-      library pass keeps the liked songs downloaded. Foreground only for now: iOS suspends the
-      transfer when the app leaves, and an interrupted file starts over
-- [x] Every finished download gets a `<bytes>|<sha256>` receipt checked at launch; a truncated or
-      replaced file is dropped instead of played, and a file without a receipt is adopted. The
-      library stops at 4 GB, one track at 512 MB, and 512 MB always stay free on disk
-- [x] Ten-band equalizer with the stored AutoEq presets, preamp and a curve that follows the
-      slider: a portable C DSP on an `MTAudioProcessingTap`, re-attached to every `AVPlayerItem`
-- [x] AirPlay, Bluetooth and speaker routing from the player's output sheet, through Apple's route
-      picker
-- [x] Japanese lyrics romanized through `CFStringTokenizer` (contextual readings, not a table),
-      with the all-Han line rule and the Hepburn fixes shared with Android
-- [x] **Long mixes (60–200 MB AAC fMP4)** play through an HLS byte-range playlist built from the
-      stream's `ftyp`/`moov`/`sidx` header, served via `AVAssetResourceLoader`; if the header
-      cannot be parsed or the network drops, the bounded 4 MiB range loader takes over
-- [x] A smoke test in CI that launches the app in the Simulator and checks it composed
-- [x] `OSLog` diagnostics and crash reports; signed URLs, cookies and tokens are stripped from
-      both the on-device log files and the public unified log
-
-**v0.3 — native features**
-- [x] Crossfade (two `AVPlayer` decks, linear volume ramps, preloaded next track) and loudness
-      normalization (−14 LUFS target, attenuation only, before the equalizer with a 50 ms ramp)
-- [x] French translations, block artists, and synced listens folded into one row after relinking
-- [ ] Picture in picture and background video
-- [ ] **Now Playing widget — review PR [#25](https://github.com/exlgame/limusic-ios/pull/25) (Partvision)
-      after v0.3.0 is published**: rebase on `main`, fold in the safeguards from
+### P2 — Most requested features
+- [ ] **Now Playing Widget — PR [#25](https://github.com/exlgame/limusic-ios/pull/25)
+      (Partvision)**: rebase on `main` and resolve conflicts; port the safeguards from
       `fork/feature/ios-widgets` (bounded artwork encoding, coalesced WidgetKit reloads, snapshot
-      expiry, snapshot tests), compile the widget extension in CI, move the hard-coded widget
-      strings to resources, and validate the unsigned IPA → Sideloadly/AltStore App Group path on
-      a device, including the graceful fallback when the App Group is unavailable
-- [ ] Siri/Shortcuts intents, CarPlay
-- [ ] Keychain for cookies and tokens, privacy manifest
+      expiry, snapshot tests); move hard-coded widget strings to resources; compile the extension
+      in CI; validate the unsigned IPA → Sideloadly/AltStore App Group path on device, including
+      the fallback when the App Group is unavailable.
+- [ ] **Picture in Picture and background video — [#6](https://github.com/exlgame/limusic-ios/issues/6)**:
+      `AVPictureInPictureController` with `AVPlayerLayer`, manual PiP button and automatic entry
+      when backgrounding video only, PiP controls driving the same player, plus Simulator/device
+      validation.
+- [ ] **Translations — [#9](https://github.com/exlgame/limusic-ios/issues/9)**: complete the 19
+      missing French keys, add complete German, then fill Spanish/Italian/Portuguese/Vietnamese;
+      document the translation workflow in `CONTRIBUTING.md`.
 
-**Later**
-- [ ] App Store distribution, TestFlight, iPad layout review
-- [ ] BotGuard PO tokens in `WKWebView` and HLS live streams (both currently return nothing)
+### P3 — iOS polish and platform readiness
+- [ ] **Keychain** for cookies, tokens and secrets instead of the current storage.
+- [ ] **Privacy manifest** and permission-usage review.
+- [ ] **iPad layout pass — [#8](https://github.com/exlgame/limusic-ios/issues/8)**: navigation
+      rail and mini-player, artwork pager, queue sheets, Settings, rotation and Slide Over.
+- [ ] **Siri / Shortcuts and CarPlay**.
+- [ ] **Validate Discord Rich Presence on iOS** (OAuth redirect works; gateway untested).
+
+### P4 — Long term / optional
+- [ ] **App Store / TestFlight**: Apple Developer account, signing, compliance and
+      content/trademark review for an unofficial YouTube client.
+- [ ] **Background downloads and `.part` resume**, subject to iOS background-transfer limits.
+- [ ] **Listen Together QR scanner**, iOS-format **backup/restore** and **storage statistics**.
+- [ ] **Real Last.fm integration** only if API credentials are provided; keep it hidden
+      otherwise.
 
 ---
 
