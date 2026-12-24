@@ -504,7 +504,7 @@ internal class SongRepositoryImpl(
 
     override fun getSongInfo(videoId: String): Flow<SongInfoEntity?> =
         flow {
-            runCatching {
+            try {
                 val id =
                     if (videoId.contains(MERGING_DATA_TYPE.VIDEO)) {
                         videoId.removePrefix(MERGING_DATA_TYPE.VIDEO)
@@ -512,7 +512,10 @@ internal class SongRepositoryImpl(
                         videoId
                     }
                 // The player asks before a queue is restored, with no track yet: nothing to look up.
-                if (id.isBlank()) return@flow emit(null)
+                if (id.isBlank()) {
+                    emit(null)
+                    return@flow
+                }
                 youTube
                     .getSongInfo(id)
                     .onSuccess { songInfo ->
@@ -534,9 +537,15 @@ internal class SongRepositoryImpl(
                             song,
                         )
                     }.onFailure {
+                        if (it is CancellationException) throw it
                         Logger.w(TAG, "getSongInfo: $it")
                         emit(getSongInfoEntity(videoId).lastOrNull())
                     }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "getSongInfo: $e")
+                emit(getSongInfoEntity(videoId).lastOrNull())
             }
         }.flowOn(Dispatchers.IO)
 

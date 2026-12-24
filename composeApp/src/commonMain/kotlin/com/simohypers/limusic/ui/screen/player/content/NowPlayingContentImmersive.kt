@@ -1574,7 +1574,9 @@ private fun TopBandBlur(
  *    buffers are 1/[downscale]² of the size;
  *  - [content] is laid out at the FULL size and only drawn shrunk, so images are cropped and loaded
  *    exactly as before.
- * The box's size must be fixed by [modifier] (all callers fill a bounded parent).
+ * The box's size must be fixed by [modifier] (all callers fill a bounded parent). If a transient
+ * layout passes unbounded constraints (as iOS can while the window is being resized), the box
+ * falls back to a plain pass-through instead of throwing.
  *
  * Where blur is not drawn (below Android 12) the stretched copy would be a pixelated, unblurred
  * picture, so there it is the plain full-size Modifier.blur, as before.
@@ -1607,25 +1609,29 @@ internal fun LowResBlur(
                 // size as the minimum, the full one as the maximum (the fade and the blur in between
                 // pass constraints through untouched).
                 .layout { measurable, constraints ->
-                    require(constraints.hasBoundedWidth && constraints.hasBoundedHeight) { "LowResBlur needs a bounded size" }
-                    val width = constraints.maxWidth
-                    val height = constraints.maxHeight
-                    val smallWidth = ((width + downscale - 1) / downscale).coerceAtLeast(1)
-                    val smallHeight = ((height + downscale - 1) / downscale).coerceAtLeast(1)
-                    val small =
-                        measurable.measure(
-                            Constraints(
-                                minWidth = smallWidth,
-                                maxWidth = maxOf(width, smallWidth),
-                                minHeight = smallHeight,
-                                maxHeight = maxOf(height, smallHeight),
-                            ),
-                        )
-                    layout(width, height) {
-                        small.placeWithLayer(0, 0) {
-                            scaleX = width.toFloat() / small.width
-                            scaleY = height.toFloat() / small.height
-                            transformOrigin = TransformOrigin(0f, 0f)
+                    if (!constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    } else {
+                        val width = constraints.maxWidth
+                        val height = constraints.maxHeight
+                        val smallWidth = ((width + downscale - 1) / downscale).coerceAtLeast(1)
+                        val smallHeight = ((height + downscale - 1) / downscale).coerceAtLeast(1)
+                        val small =
+                            measurable.measure(
+                                Constraints(
+                                    minWidth = smallWidth,
+                                    maxWidth = maxOf(width, smallWidth),
+                                    minHeight = smallHeight,
+                                    maxHeight = maxOf(height, smallHeight),
+                                ),
+                            )
+                        layout(width, height) {
+                            small.placeWithLayer(0, 0) {
+                                scaleX = width.toFloat() / small.width
+                                scaleY = height.toFloat() / small.height
+                                transformOrigin = TransformOrigin(0f, 0f)
+                            }
                         }
                     }
                 }.then(
@@ -1636,12 +1642,17 @@ internal fun LowResBlur(
                     },
                 ).blur(radius / downscale, edgeTreatment)
                 .layout { measurable, constraints ->
-                    val full = measurable.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
-                    layout(constraints.minWidth, constraints.minHeight) {
-                        full.placeWithLayer(0, 0) {
-                            scaleX = constraints.minWidth.toFloat() / full.width
-                            scaleY = constraints.minHeight.toFloat() / full.height
-                            transformOrigin = TransformOrigin(0f, 0f)
+                    if (!constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    } else {
+                        val full = measurable.measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
+                        layout(constraints.minWidth, constraints.minHeight) {
+                            full.placeWithLayer(0, 0) {
+                                scaleX = constraints.minWidth.toFloat() / full.width.coerceAtLeast(1)
+                                scaleY = constraints.minHeight.toFloat() / full.height.coerceAtLeast(1)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                            }
                         }
                     }
                 },
