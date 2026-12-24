@@ -488,7 +488,7 @@ private fun ImmersiveMainView(
         // (the wash below). Android only — Desktop has neither, and its dismiss button is glass.
         val statusBarHeight = with(localDensity) { WindowInsets.statusBars.getTop(localDensity).toDp() }
         val topBand =
-            if (meshPage && getPlatform() == Platform.Android) statusBarHeight + TOP_BAND_STRIP else 0.dp
+            if (meshPage && getPlatform() != Platform.Desktop) statusBarHeight + TOP_BAND_STRIP else 0.dp
 
         if (!state.isShort) HorizontalPager(
             state = state.artworkPagerState,

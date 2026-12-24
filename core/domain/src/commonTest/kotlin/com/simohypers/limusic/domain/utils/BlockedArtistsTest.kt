@@ -65,6 +65,55 @@ class BlockedArtistsTest {
     }
 
     @Test
+    fun aPlaylistDropsBlockedRowsButKeepsOrder() {
+        val songs = listOf(track("a", "UCfoo" to "Foo"), track("b", "UCbar" to "Bar"), track("c", "UCfoo" to "Foo"))
+        assertEquals(listOf("b"), songs.withoutBlocked(list("UCfoo" to "Foo")).map { it.videoId })
+    }
+
+    @Test
+    fun aStoredSongMatchesLikeItsTrack() {
+        val song =
+            com.simohypers.limusic.domain.data.entities.SongEntity(
+                videoId = "a",
+                artistId = listOf("UCfoo"),
+                artistName = listOf("Foo"),
+                duration = "",
+                durationSeconds = 0,
+                isAvailable = true,
+                isExplicit = false,
+                likeStatus = "",
+                title = "t",
+                videoType = "",
+                category = null,
+                resultType = null,
+            )
+        assertTrue(list("UCfoo" to "Foo").blocks(song))
+        assertFalse(list("UCbar" to "Bar").blocks(song))
+    }
+
+    @Test
+    fun storedSongsDropBlockedRowsInOrder() {
+        val songs =
+            listOf("a" to "UCfoo", "b" to "UCbar", "c" to "UCfoo").map { (id, artistId) ->
+                com.simohypers.limusic.domain.data.entities.SongEntity(
+                    videoId = id,
+                    artistId = listOf(artistId),
+                    artistName = listOf(if (artistId == "UCfoo") "Foo" else "Bar"),
+                    duration = "",
+                    durationSeconds = 0,
+                    isAvailable = true,
+                    isExplicit = false,
+                    likeStatus = "",
+                    title = id,
+                    videoType = "",
+                    category = null,
+                    resultType = null,
+                )
+            }
+        assertEquals(listOf("b"), songs.withoutBlocked(list("UCfoo" to "Foo")).map { it.videoId })
+    }
+
+    @Test
     fun theSeedStaysEvenWhenBlocked() {
         val songs = listOf(track("seed", "UCfoo" to "Foo"), track("other", "UCfoo" to "Foo"), track("keep", "UCbar" to "Bar"))
         assertEquals(listOf("seed", "keep"), songs.withoutBlocked(list("UCfoo" to "Foo"), "seed").map { it.videoId })

@@ -1,5 +1,6 @@
 package com.simohypers.limusic.domain.utils
 
+import com.simohypers.limusic.domain.data.entities.SongEntity
 import com.simohypers.limusic.domain.data.model.browse.album.Track
 import com.simohypers.limusic.domain.data.model.home.Content
 import com.simohypers.limusic.domain.data.model.home.HomeItem
@@ -15,10 +16,11 @@ import kotlinx.serialization.json.Json
 
 /*
  * Blocked artists, desktop's rule: a blocked artist never appears in anything Limusic picks for
- * you (radio, autoplay, Home, new releases, genres, an artist's related shelf). Anything you
- * picked yourself still plays: search, playlists and albums you open, an artist's own songs,
- * history. A playlist page that says 50 songs and queues 47 is a bug report, and a name collision
- * in search would make a track vanish with no explanation.
+ * you (radio, autoplay, Home, new releases, genres, an artist's related shelf) and is hidden from
+ * playlists, including your own, so a playlist page and its count, queue and download all agree.
+ * Search, albums and an artist's own page still show and play what you open there: a name
+ * collision in search would make a track vanish with no explanation. Unblocking restores the
+ * playlist rows, which are filtered rather than deleted.
  *
  * Stored the way desktop stores it, one JSON array of {id?, name}, so a later device link sync can
  * send it as is.
@@ -63,6 +65,9 @@ class BlockList(
 
     fun blocks(track: Track) = blocks(track.artists)
 
+    /** A stored song (a phone playlist row) by its credited artists. */
+    fun blocks(song: SongEntity) = blocks(song.toTrack())
+
     /**
      * An artist card by its own channel id and title, any other card by its credited artists. The
      * description is never read: on album and playlist cards it is a composed line.
@@ -81,6 +86,10 @@ fun List<Track>.withoutBlocked(
     blocks: BlockList,
     vararg keep: String?,
 ): List<Track> = if (blocks.isEmpty()) this else filter { it.videoId in keep || !blocks.blocks(it) }
+
+/** The same rule for stored rows (phone playlists, Liked/Downloaded virtual lists). */
+fun List<SongEntity>.withoutBlocked(blocks: BlockList): List<SongEntity> =
+    if (blocks.isEmpty()) this else filterNot { blocks.blocks(it) }
 
 /** Drop blocked cards, and a shelf the filter emptied, so it doesn't show as a bare heading. */
 fun List<HomeItem>.withoutBlockedCards(blocks: BlockList): List<HomeItem> =

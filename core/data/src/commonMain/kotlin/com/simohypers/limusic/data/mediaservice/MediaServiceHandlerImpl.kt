@@ -82,6 +82,7 @@ import com.simohypers.limusic.domain.repository.StreamRepository
 import com.simohypers.limusic.domain.utils.MusicVideoType
 import com.simohypers.limusic.domain.utils.toSongEntity
 import com.simohypers.limusic.domain.utils.toTrack
+import com.simohypers.limusic.domain.utils.withoutBlocked
 import com.simohypers.limusic.logger.Logger
 import com.simohypers.limusic.discord.DISCORD_CONFIG_KEY
 import com.simohypers.limusic.discord.DiscordConfig
@@ -1224,7 +1225,7 @@ internal class MediaServiceHandlerImpl(
             null
         } else {
             songRepository.getContinueTrack(playlistId, token, fromPlaylist = !fromNext).lastOrNull()?.let { (list, more) ->
-                list?.let { it to more }
+                list?.let { it.withoutBlocked(dataStoreManager.blockList()) to more }
             }
         }
 

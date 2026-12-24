@@ -10,11 +10,17 @@ import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.crossfade
 import com.eygraber.uri.Uri
 import com.simohypers.limusic.common.AppIdentity
+import com.simohypers.limusic.common.FIRST_TIME_MIGRATION
+import com.simohypers.limusic.common.SELECTED_LANGUAGE
+import com.simohypers.limusic.common.STATUS_DONE
+import com.simohypers.limusic.common.SUPPORTED_LANGUAGE
+import com.simohypers.limusic.common.SUPPORTED_LOCATION
 import com.simohypers.limusic.data.di.loader.loadAllModules
 import com.simohypers.limusic.di.viewModelModule
 import com.simohypers.limusic.diagnostics.flushCrashReport
 import com.simohypers.limusic.diagnostics.installCrashReporter
 import com.simohypers.limusic.domain.data.model.intent.GenericIntent
+import com.simohypers.limusic.domain.manager.DataStoreManager
 import com.simohypers.limusic.expect.cachesSubdirectory
 import com.simohypers.limusic.expect.documentsSubdirectory
 import com.simohypers.limusic.lastfm.configLastfm
@@ -24,7 +30,10 @@ import com.simohypers.limusic.network.platformHttpClient
 import com.simohypers.limusic.nowplaying.NowPlayingBridge
 import com.simohypers.limusic.utils.appVersionName
 import com.simohypers.limusic.viewModel.SharedViewModel
+import com.simohypers.limusic.viewModel.changeLanguageNative
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -33,7 +42,11 @@ import org.koin.core.context.loadKoinModules
 import org.koin.core.context.startKoin
 import org.koin.mp.KoinPlatform
 import platform.Foundation.NSBundle
+import platform.Foundation.NSLocale
 import platform.Foundation.NSDate
+import platform.Foundation.countryCode
+import platform.Foundation.currentLocale
+import platform.Foundation.preferredLanguages
 import platform.UIKit.UIColor
 import platform.UIKit.UIDevice
 import platform.UIKit.UIFont
@@ -115,6 +128,54 @@ private fun startLimusic(): Throwable? =
                 ),
             )
             loadKoinModules(viewModelModule)
+        }
+
+        mark("locale")
+        runBlocking {
+            val dataStoreManager = KoinPlatform.getKoin().get<DataStoreManager>()
+            val storedLanguage = dataStoreManager.getString(SELECTED_LANGUAGE).first()
+            val resolvedLanguage =
+                when {
+                    storedLanguage != null && storedLanguage in SUPPORTED_LANGUAGE.codes -> storedLanguage
+
+                    storedLanguage.isNullOrBlank() -> {
+                        val match =
+                            NSLocale.preferredLanguages
+                                .mapNotNull { it as? String }
+                                .firstNotNullOfOrNull { tag ->
+                                    val prefix = tag.substringBefore('-').substringBefore('_').lowercase()
+                                    SUPPORTED_LANGUAGE.codes.firstOrNull {
+                                        it.substringBefore('-').lowercase() == prefix
+                                    }
+                                }
+                        match ?: SUPPORTED_LANGUAGE.codes.first()
+                    }
+
+                    else -> {
+                        val prefix = storedLanguage.substringBefore('-').substringBefore('_').lowercase()
+                        SUPPORTED_LANGUAGE.codes.firstOrNull {
+                            it.substringBefore('-').lowercase() == prefix
+                        } ?: SUPPORTED_LANGUAGE.codes.first()
+                    }
+                }
+            if (resolvedLanguage != storedLanguage) {
+                Logger.i(TAG, "language: $storedLanguage -> $resolvedLanguage")
+                dataStoreManager.putString(SELECTED_LANGUAGE, resolvedLanguage)
+            }
+            changeLanguageNative(resolvedLanguage)
+
+            if (dataStoreManager.getString("location").first().isNullOrBlank()) {
+                val countryCode = NSLocale.currentLocale.countryCode
+                val location =
+                    countryCode?.takeIf { code ->
+                        SUPPORTED_LOCATION.items.any { it.toString() == code }
+                    } ?: "US"
+                Logger.i(TAG, "location: default $location")
+                dataStoreManager.setLocation(location)
+            }
+            if (dataStoreManager.getString(FIRST_TIME_MIGRATION).first() != STATUS_DONE) {
+                dataStoreManager.putString(FIRST_TIME_MIGRATION, STATUS_DONE)
+            }
         }
 
         mark("image loader")

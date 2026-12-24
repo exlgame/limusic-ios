@@ -1312,6 +1312,9 @@ class SharedViewModel(
     // Drives the Mix for you tab: YouTube hands an anonymous session no mixes at all.
     fun getYouTubeLoggedIn() = dataStoreManager.loggedIn
 
+    /** The stored app language, starting synchronously so the first frame already localizes. */
+    val appLanguage: StateFlow<String> = dataStoreManager.language.stateInStored()
+
     // Both start from the stored value, read once up front, so a cold start's first frame already
     // has the user's theme instead of the defaults' crimson and dark. MainActivity's getString in
     // onCreate has loaded the settings file by then, so the read is from memory.

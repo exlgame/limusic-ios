@@ -459,8 +459,8 @@ internal class SongRepositoryImpl(
                             data.addAll(next.items.preferAudioWhenRadioAudioOnly(isRadio))
                             newContinuation = next.continuation
                             val tracks = data.toListTrack()
-                            // A radio is what Limusic picked: blocked artists stay out of it.
-                            emit(Pair(if (isRadio) ArrayList(tracks.withoutBlocked(dataStoreManager.blockList())) else tracks, newContinuation))
+                            // What Limusic picked or continued stays clear of blocked artists.
+                            emit(Pair(ArrayList(tracks.withoutBlocked(dataStoreManager.blockList())), newContinuation))
                         }.onFailure { exception ->
                             Logger.w(TAG, "getContinueTrack: $exception")
                             emit(Pair(null, null))
@@ -490,7 +490,9 @@ internal class SongRepositoryImpl(
                                 values.getPlaylistContinuation()
                             val tracks = dataMore.toListTrack()
                             librarySync.adoptLikes(tracks)
-                            emit(Pair<ArrayList<Track>?, String?>(tracks, newContinuation))
+                            // Raw for the callers that store the list: playlist pages and their
+                            // download keep every row, and the UI hides blocked artists itself.
+                            emit(Pair(ArrayList(tracks), newContinuation))
                         }.onFailure {
                             if (it is CancellationException) throw it
                             Logger.e(TAG, "getContinueTrack -> Error: ${it.message}")

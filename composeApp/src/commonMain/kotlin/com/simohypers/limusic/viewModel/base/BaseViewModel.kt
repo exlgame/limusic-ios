@@ -146,8 +146,8 @@ abstract class BaseViewModel :
         onStart { waits.update { it + label } }.onCompletion { waits.update { it - label } }
 
     /**
-     * Block artist: left out of what Limusic picks from now on, their upcoming songs out of the
-     * queue, and the song playing skipped if it's theirs.
+     * Block artist: left out of what Limusic picks from now on, hidden from playlists, their
+     * upcoming songs out of the queue, and the song playing skipped if it's theirs.
      */
     fun blockArtist(
         id: String?,
