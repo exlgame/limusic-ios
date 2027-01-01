@@ -43,4 +43,42 @@ class DeviceLinkSessionTest {
         s = s.applied(PlaybackActionPayload(action = PlaybackActions.SET_VOLUME, volume = 0.4f), now = 0)
         assertEquals(0.4f, s.volume)
     }
+
+    @Test
+    fun staleRemoteDoesNotRewindNewerProgress() {
+        val a = TrackInfo(id = "a")
+        val b = TrackInfo(id = "b")
+        val playA = PlaybackActionPayload(action = PlaybackActions.CHANGE_TRACK, position = 30_000, trackInfo = a, playing = true)
+        val state = LinkState().applied(playA, now = 20_000)
+        // A late packet with an older server timestamp must not move progress or replace the queue.
+        val stale =
+            PlaybackActionPayload(
+                action = PlaybackActions.CHANGE_TRACK,
+                position = 1_000,
+                trackInfo = b,
+                playing = false,
+                serverTime = 15_000,
+            )
+        assertEquals(state, state.applied(stale, now = 21_000))
+        // A newer timestamp still applies.
+        val fresh = PlaybackActionPayload(action = PlaybackActions.SEEK, position = 31_000, serverTime = 22_000)
+        assertEquals(31_000, state.applied(fresh, now = 22_000).position)
+    }
+
+    @Test
+    fun changeTrackOnSameSongKeepsQueue() {
+        val track = TrackInfo(id = "same")
+        val next = TrackInfo(id = "next")
+        val state =
+            LinkState().applied(
+                PlaybackActionPayload(action = PlaybackActions.CHANGE_TRACK, position = 5_000, trackInfo = track, playing = true, queue = listOf(next)),
+                now = 1_000,
+            )
+        val update =
+            PlaybackActionPayload(action = PlaybackActions.CHANGE_TRACK, position = 8_000, trackInfo = track, playing = true, queue = emptyList())
+        val updated = state.applied(update, now = 2_000)
+        assertEquals(8_000, updated.position)
+        assertEquals(listOf(next), updated.queue)
+        assertEquals(track, updated.currentTrack)
+    }
 }

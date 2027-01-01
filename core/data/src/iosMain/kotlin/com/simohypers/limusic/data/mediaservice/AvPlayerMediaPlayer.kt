@@ -46,6 +46,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import platform.AVFAudio.AVAudioSession
+import platform.AVFAudio.AVAudioSessionCategoryOptionMixWithOthers
 import platform.AVFAudio.AVAudioSessionCategoryPlayback
 import platform.AVFAudio.setActive
 import platform.AVFoundation.AVPlayer
@@ -286,7 +287,7 @@ internal class AvPlayerMediaPlayer(
 
     init {
         // Playback, not ambient: otherwise the silent switch mutes the app, like Media3 does not.
-        AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, error = null)
+        AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, AVAudioSessionCategoryOptionMixWithOthers, null)
         AVAudioSession.sharedInstance().setActive(true, error = null)
         attachTimeObserver(active)
         // AVPlayer's time observer stops firing when the time stops moving: exactly the state

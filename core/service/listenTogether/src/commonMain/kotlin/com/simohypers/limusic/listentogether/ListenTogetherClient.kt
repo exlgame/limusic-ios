@@ -205,10 +205,11 @@ class ListenTogetherClient(
         reconnectAttempts = 0
         connectionJob?.cancel()
         connectionJob = null
-        launch {
-            runCatching { session?.close() }
-            session = null
-        }
+        // Capture the socket now: a connect() right after this call can install a new session
+        // before the launched close runs, and closing `session` later would close that new socket.
+        val old = session
+        session = null
+        launch { runCatching { old?.close() } }
     }
 
     /** Releases the HTTP client too. The instance is unusable afterwards. */

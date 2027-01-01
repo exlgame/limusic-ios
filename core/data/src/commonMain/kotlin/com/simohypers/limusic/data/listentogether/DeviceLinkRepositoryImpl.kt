@@ -34,6 +34,7 @@ import com.simohypers.limusic.listentogether.LinkConnection
 import com.simohypers.limusic.listentogether.LinkEvent
 import com.simohypers.limusic.listentogether.LinkState
 import com.simohypers.limusic.listentogether.RemoteAction
+import com.simohypers.limusic.logger.Logger
 import com.simohypers.limusic.listentogether.TrackInfo
 import com.simohypers.limusic.listentogether.UserInfo
 import kotlin.random.Random
@@ -124,7 +125,17 @@ internal class DeviceLinkRepositoryImpl(
             }.distinctUntilChanged()
                 .collectLatest { wanted ->
                     if (wanted != null) {
-                        session.open(wanted.server, wanted.secret, deviceId(), deviceName())
+                        var backoff = REARM_INITIAL
+                        while (true) {
+                            session.open(wanted.server, wanted.secret, deviceId(), deviceName())
+                            // open() retries a dropped socket and a slow join itself. Only when the
+                            // session has given up (UNSUPPORTED) re-arm it again with backoff, so a
+                            // device that stayed online through a handover reconnects on its own.
+                            session.state.first { it.connection == LinkConnection.UNSUPPORTED }
+                            Logger.w(TAG, "Device link unsupported; re-arming in ${backoff.inWholeSeconds}s")
+                            delay(backoff)
+                            backoff = (backoff * 2).coerceAtMost(REARM_MAX)
+                        }
                     } else {
                         delay(CLOSE_AFTER)
                         // Not while pairing: a claim's socket has no room and reads as OFF.
@@ -241,6 +252,8 @@ internal class DeviceLinkRepositoryImpl(
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_LAST_ROOM = "device_link_last_room"
         val CLOSE_AFTER = 30.seconds
+        val REARM_INITIAL = 5.seconds
+        val REARM_MAX = 30.seconds
     }
 }
 
@@ -257,6 +270,7 @@ private fun DeviceLink.isRemoteFor(busyHere: Boolean): Boolean {
 }
 
 private const val STALE_PAUSE_MS = 10 * 60_000L
+private const val TAG = "DeviceLink"
 
 /** A random version-4 UUID. */
 private fun newDeviceId(): String {

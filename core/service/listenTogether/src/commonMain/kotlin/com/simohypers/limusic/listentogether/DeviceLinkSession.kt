@@ -134,6 +134,7 @@ class DeviceLinkSession(
     private var sentStatus: LinkStatus? = null
     private var claim: Pair<String, CompletableDeferred<ClaimResult>>? = null
     private var joinDeadline: Job? = null
+    private var joinAttempts = 0
     private var retry: Job? = null
     private var grace: Job? = null
 
@@ -141,7 +142,11 @@ class DeviceLinkSession(
         scope.launch { client.events.collect { onEvent(it) } }
     }
 
-    /** Join the link room on [server], or do nothing if that is already under way. */
+    /**
+     * Join the link room on [server]. Re-arms a dead socket or an UNSUPPORTED link: only an
+     * established CONNECTED join is left alone. A CONNECTING socket that is still live gets its
+     * join resent; a CONNECTING/UNSUPPORTED one without a socket is reconnected.
+     */
     fun open(
         server: String,
         secret: String,
@@ -149,17 +154,33 @@ class DeviceLinkSession(
         name: String,
     ) {
         val payload = JoinLinkPayload(secret = secret, deviceId = deviceId, name = name)
-        if (payload == join && this.server == server && _state.value.connection != LinkConnection.OFF) return
+        val same = payload == join && this.server == server
+        val connection = _state.value.connection
+        if (same && connection == LinkConnection.CONNECTED) return
+        if (same && connection == LinkConnection.CONNECTING && client.isConnected) {
+            sendJoin(resetAttempts = false)
+            return
+        }
+        joinDeadline?.cancel()
+        retry?.cancel()
         if (this.server != server && client.isConnected) client.disconnect()
         this.server = server
         join = payload
         _state.update { it.copy(connection = LinkConnection.CONNECTING, selfId = deviceId, error = null) }
-        if (client.isConnected) sendJoin() else client.connect()
+        if (client.isConnected) {
+            sendJoin(resetAttempts = true)
+        } else {
+            // connect() is ignored while an old connection job is still active (for example sleeping
+            // in its retry backoff), so replace it. disconnect() drops the old socket before connect().
+            client.disconnect()
+            client.connect()
+        }
     }
 
     /** Close the socket. The room keeps us listed as offline. */
     fun close() {
         join = null
+        joinAttempts = 0
         grace?.cancel()
         retry?.cancel()
         joinDeadline?.cancel()
@@ -271,18 +292,33 @@ class DeviceLinkSession(
     /** Server wall time now; the device's own clock stands in for it, as on desktop. */
     fun serverNow(): Long? = client.serverNow()
 
-    private fun sendJoin() {
+    private fun sendJoin(resetAttempts: Boolean = true) {
         val payload = join ?: return
+        if (resetAttempts) joinAttempts = 0
+        joinAttempts += 1
         scope.launch { client.send(MessageTypes.JOIN_LINK, payload) }
         joinDeadline?.cancel()
+        val wait = (REPLY_TIMEOUT * (1 shl (joinAttempts - 1).coerceAtMost(3))).coerceAtMost(MAX_JOIN_WAIT)
         joinDeadline =
             scope.launch {
-                delay(REPLY_TIMEOUT)
-                if (_state.value.connection != LinkConnection.CONNECTED) {
-                    Logger.w(TAG, "The server doesn't answer join_link")
+                delay(wait)
+                if (_state.value.connection == LinkConnection.CONNECTED || join != payload) return@launch
+                if (joinAttempts >= MAX_JOIN_ATTEMPTS) {
+                    Logger.w(TAG, "The server doesn't answer join_link after $joinAttempts tries")
                     join = null
                     client.disconnect()
                     _state.update { it.copy(connection = LinkConnection.UNSUPPORTED) }
+                } else {
+                    // A slow join (or a fresh socket still warming up) is not an unsupported server:
+                    // resend with a longer wait instead of dropping the link for good.
+                    Logger.w(TAG, "No join_link answer after ${wait.inWholeSeconds}s; retrying (attempt ${joinAttempts + 1}/$MAX_JOIN_ATTEMPTS)")
+                    if (client.isConnected) {
+                        sendJoin(resetAttempts = false)
+                    } else {
+                        // Re-arm the dead socket; Connected resends the join on the new one.
+                        client.disconnect()
+                        client.connect()
+                    }
                 }
             }
     }
@@ -294,11 +330,12 @@ class DeviceLinkSession(
                 if (pending != null) {
                     client.send(MessageTypes.PAIR_CLAIM, PairClaimPayload(pending.first))
                 } else {
-                    sendJoin()
+                    sendJoin(resetAttempts = true)
                 }
             }
             is ListenTogetherEvent.Disconnected -> {
                 if (join == null) return
+                joinDeadline?.cancel()
                 _state.update { it.copy(connection = LinkConnection.CONNECTING, reconnecting = it.connection == LinkConnection.CONNECTED || it.reconnecting) }
                 if (grace?.isActive != true) {
                     grace =
@@ -421,11 +458,15 @@ class DeviceLinkSession(
 
     private companion object {
         val REPLY_TIMEOUT = 5.seconds
+        const val MAX_JOIN_ATTEMPTS = 4
+        val MAX_JOIN_WAIT = 20.seconds
 
         /** Connecting plus [REPLY_TIMEOUT]. */
         val CLAIM_TIMEOUT = 10.seconds
         val RETRY_AFTER = 30.seconds
-        val RECONNECT_GRACE = 10.seconds
+
+        /** How long a dropped room keeps the last known song on screen while reconnecting. */
+        val RECONNECT_GRACE = 60.seconds
     }
 }
 
@@ -433,20 +474,37 @@ class DeviceLinkSession(
 internal fun LinkState.applied(
     p: PlaybackActionPayload,
     now: Long,
-): LinkState =
-    when (p.action) {
+): LinkState {
+    // A remote action stamped before the state we already have is a late echo of an older
+    // write: applying it would rewind a newer local position (server clock, not device clock).
+    if (p.serverTime > 0L && lastUpdate > p.serverTime) return this
+    return when (p.action) {
         PlaybackActions.PLAY -> copy(isPlaying = true, position = p.position, lastUpdate = now)
         PlaybackActions.PAUSE -> copy(isPlaying = false, position = p.position, lastUpdate = now)
         PlaybackActions.SEEK -> copy(position = p.position, lastUpdate = now)
-        PlaybackActions.CHANGE_TRACK ->
-            copy(
-                currentTrack = p.trackInfo,
-                position = p.position,
-                isPlaying = p.playing == true,
-                lastUpdate = now,
-                queue = p.queue,
-            )
+        PlaybackActions.CHANGE_TRACK -> {
+            val incoming = p.trackInfo
+            if (incoming != null && currentTrack?.id == incoming.id) {
+                // Same song: keep the existing track/queue and only refresh progress, so a
+                // takeover/echo can't replace a newer queue wholesale.
+                copy(
+                    position = p.position,
+                    isPlaying = p.playing ?: isPlaying,
+                    lastUpdate = now,
+                    queue = p.queue.ifEmpty { queue },
+                )
+            } else {
+                copy(
+                    currentTrack = incoming,
+                    position = p.position,
+                    isPlaying = p.playing == true,
+                    lastUpdate = now,
+                    queue = p.queue,
+                )
+            }
+        }
         PlaybackActions.SYNC_QUEUE -> copy(queue = p.queue)
         PlaybackActions.SET_VOLUME -> copy(volume = p.volume)
         else -> this
     }
+}

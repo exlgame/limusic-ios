@@ -186,11 +186,21 @@ class DeviceLinkBridge(
             }
         }
         // The other device kept playing while the stream started here: catch up with it once
-        // audio flows, so the handover lands where the music is.
+        // audio flows, so the handover lands where the music is. Ask the room for its newest
+        // position instead of extrapolating from the click: if the other device paused or seeked
+        // meanwhile, that newer position wins over the stale one this handover started from.
         val audible = withTimeoutOrNull(HANDOFF_WAIT_MS) { while (!onMain { handler.player.isPlaying }) delay(POLL_MS) } != null
-        if (audible && position > 0L) {
-            val target = position + clicked.elapsedNow().inWholeMilliseconds
-            onMain { if (abs(handler.player.currentPosition - target) > CATCH_UP_MS) handler.player.seekTo(target) }
+        if (audible) {
+            val live = session.state.value
+            val target =
+                if (live.currentTrack?.id == track.id) {
+                    session.positionNow()
+                } else {
+                    position + clicked.elapsedNow().inWholeMilliseconds
+                }
+            if (target > 0L) {
+                onMain { if (abs(handler.player.currentPosition - target) > CATCH_UP_MS) handler.player.seekTo(target) }
+            }
         }
         // Audible is not yet the player: the takeover goes out with the track change.
         if (audible) withTimeoutOrNull(AUDIBLE_WAIT_MS) { session.state.first { it.isPlayer } }
@@ -262,10 +272,29 @@ class DeviceLinkBridge(
             when (event) {
                 is LinkEvent.HostChanged ->
                     if (event.hostId != session.state.value.selfId) {
-                        onMain { if (handler.player.playWhenReady) handler.player.pause() }
+                        onMain {
+                            if (handler.player.playWhenReady) {
+                                handler.player.pause()
+                                handler.stopProgressUpdate()
+                            }
+                        }
                     }
                 // Back in the room while playing: say so, or the room keeps what it last heard.
-                LinkEvent.Joined -> onMain { if (handler.player.isPlaying) changeTrack(true) else null }?.let { session.publish(it) }
+                // But if another device is the room's player, do not republish this phone's stale
+                // track/position over it: follow the other device instead and pause local audio.
+                LinkEvent.Joined -> {
+                    val room = session.state.value
+                    if (room.isPlayer || room.hostId.isEmpty()) {
+                        onMain { if (handler.player.isPlaying) changeTrack(true) else null }?.let { session.publish(it) }
+                    } else {
+                        onMain {
+                            if (handler.player.playWhenReady || handler.player.isPlaying) {
+                                handler.player.pause()
+                                handler.stopProgressUpdate()
+                            }
+                        }
+                    }
+                }
                 LinkEvent.Kicked, is LinkEvent.PeerOnline, is LinkEvent.Sync -> Unit
                 is LinkEvent.Remote -> withContext(Dispatchers.Main) { apply(event.action) }
             }
